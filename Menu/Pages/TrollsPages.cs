@@ -20,7 +20,7 @@ internal static class TrollsPages
             "Skin Overflow",
             "Start",
             TrollTools.StartSkinOverflow,
-            "Floods available skin RPCs at a server-friendly pace for up to 30 seconds. " +
+            "Floods available skin RPCs for up to 30 seconds. " +
             "Use in someone else's lobby."
         );
 
@@ -31,35 +31,26 @@ internal static class TrollsPages
             "Nullstorm",
             "Arm / Start",
             TrollTools.StartNullstorm,
-            "Press before joining, then join a public lobby. It waits for the lobby, " +
-            "applies a 2-second delay, then sends paced Nocturne-style packets."
+            "Press before joining or while inside a public lobby. After the lobby " +
+            "safety delay, it sends Nocturne's original immediate 350-packet attack " +
+            "to every other player."
         );
 
         nullstorm.LiveLabel = () => TrollTools.NullstormLabel;
         nullstorm.Also("Disarm", TrollTools.StopNullstorm);
 
         p.Info(
-            "Nullstorm is blocked for Russian game/filter language and private lobbies, " +
-            "matching Nocturne."
+            "Like Nocturne, Nullstorm requires a public lobby and is blocked for " +
+            "Russian game/filter language. Skin Overflow stops automatically when " +
+            "Nullstorm fires."
         );
 
-        p.Heading("Host Disconnect Penalty");
-
-        p.Action(
-            "Temp Ban All",
-            "Apply Penalty",
-            TrollTools.TempBanAll,
-            "Host only. Uses the supplied Ban480 routine: despawns the local lobby and " +
-            "sends 98 StartGame packets. This attempts to give the other players the " +
-            "matchmaking disconnect penalty. It does NOT call KickPlayer and does NOT " +
-            "create ordinary host bans. The exact penalty depends on the game/server version."
-        ).Sure().Host();
-
-        p.Heading("Disconnect Player");
+        p.Heading("Disconnect Player — In Game");
 
         p.Info(
-            "In a lobby, sends targeted Nocturne-style packets only to the chosen player. " +
-            "In-game, retains the working Hydra ventilation disconnect."
+            "Uses Hydra's working in-game ventilation disconnect. The old targeted " +
+            "lobby packet attack has been removed. The ventilation exploit cannot " +
+            "disconnect the lobby host."
         );
 
         p.Switch(
@@ -95,7 +86,7 @@ internal static class TrollsPages
 
         if (!any)
         {
-            p.Info("Join a lobby with another player to use Disconnect Player.");
+            p.Info("Join a game with another player to use Disconnect Player.");
         }
     }
 }
