@@ -1,3 +1,4 @@
+
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -45,6 +46,7 @@ internal static class AccountGrabbaTools
     private sealed class LinkedAccount
     {
         internal string AccountId = "";
+        internal string DisplayName = "";
         internal string Status = "";
     }
 
@@ -60,6 +62,7 @@ internal static class AccountGrabbaTools
     internal static bool IsPc(PlayerControl player)
     {
         ClientData client = FindClient(player);
+
         return client != null &&
                client.PlatformData != null &&
                IsPcPlatform(client.PlatformData.Platform);
@@ -176,7 +179,7 @@ internal static class AccountGrabbaTools
         SetSelected(
             requestVersion,
             baseDetails +
-            "\nQuerying EOS Connect for the linked account..."
+            "\nQuerying EOS for the linked account..."
         );
 
         _ = LoadSelectedAccountAsync(
@@ -207,6 +210,7 @@ internal static class AccountGrabbaTools
             MenuPlugin.Window.Say(
                 "No linked profile URL is available for the selected player."
             );
+
             return;
         }
 
@@ -251,7 +255,7 @@ internal static class AccountGrabbaTools
             failed.AppendLine();
             failed.AppendLine("Linked accounts");
             failed.Append(provider);
-            failed.AppendLine(": not resolved yet");
+            failed.AppendLine(": not resolved");
             failed.Append("EOS status: ");
             failed.AppendLine(linked.Status);
 
@@ -282,19 +286,25 @@ internal static class AccountGrabbaTools
             }
 
             string friendCode = SteamFriendCode(steamId);
+
             string profileUrl =
-                "https://steamcommunity.com/profiles/" + steamId;
+                "https://steamcommunity.com/profiles/" + steamId + "/";
 
             selectedProfileUrl = profileUrl;
 
-            SaveCachedAccount(productUserId, "Steam", steamId, "");
+            SaveCachedAccount(
+                productUserId,
+                "Steam",
+                steamId,
+                linked.DisplayName
+            );
 
             string loading = BuildSteamDetails(
                 baseDetails,
                 steamId,
                 friendCode,
                 profileUrl,
-                ""
+                linked.DisplayName
             );
 
             SetSelected(
@@ -308,11 +318,15 @@ internal static class AccountGrabbaTools
             if (requestVersion != lookupVersion)
                 return;
 
+            string finalName = profile.Name.Length > 0
+                ? profile.Name
+                : linked.DisplayName;
+
             SaveCachedAccount(
                 productUserId,
                 "Steam",
                 steamId,
-                profile.Name
+                finalName
             );
 
             var completed = new StringBuilder(
@@ -321,7 +335,7 @@ internal static class AccountGrabbaTools
                     steamId,
                     friendCode,
                     profileUrl,
-                    profile.Name
+                    finalName
                 )
             );
 
@@ -330,9 +344,10 @@ internal static class AccountGrabbaTools
                 completed.AppendLine();
                 completed.Append("Public Steam profile: ");
                 completed.AppendLine(profile.Error);
+
                 completed.AppendLine(
-                    "The SteamID64 and friend code above are still valid. " +
-                    "You can open the profile manually."
+                    "The SteamID64 and profile link are available. " +
+                    "The profile may be private or Steam may not return public XML."
                 );
             }
             else
@@ -343,15 +358,17 @@ internal static class AccountGrabbaTools
             SetSelected(requestVersion, completed.ToString());
 
             MenuPlugin.Window.Say(
-                profile.Name.Length > 0
-                    ? $"Found Steam account {profile.Name} for {playerName}."
+                finalName.Length > 0
+                    ? $"Found Steam account {finalName} for {playerName}."
                     : $"Found SteamID64 {steamId} for {playerName}."
             );
 
             return;
         }
 
-        string itchName = UsefulPlatformName(reportedPlatformName);
+        string itchName = linked.DisplayName.Length > 0
+            ? linked.DisplayName
+            : UsefulPlatformName(reportedPlatformName);
 
         SaveCachedAccount(
             productUserId,
@@ -394,19 +411,18 @@ internal static class AccountGrabbaTools
         );
     }
 
-    // FIXED: No lambda or managed delegate is passed to the IL2CPP callback.
-    // EOS is queried with a null completion callback, then its mapping cache
-    // is polled until the mapping appears or the timeout expires.
-    private static async Task<LinkedAccount> ResolveLinkedAccountAsync(
+    // Uses EOS's cached external-account information directly.
+    // This avoids the broken QueryProductUserIdMappings callback path.
+    private static Task<LinkedAccount> ResolveLinkedAccountAsync(
         string productUserId,
         Platforms platform)
     {
-        if (productUserId.Length == 0)
+        if (string.IsNullOrWhiteSpace(productUserId))
         {
-            return new LinkedAccount
+            return Task.FromResult(new LinkedAccount
             {
                 Status = "The player has no EOS Product User ID."
-            };
+            });
         }
 
         try
@@ -415,18 +431,10 @@ internal static class AccountGrabbaTools
 
             if (eos == null || eos.PlatformInterface == null)
             {
-                return new LinkedAccount
+                return Task.FromResult(new LinkedAccount
                 {
-                    Status = "EOS is not initialized yet."
-                };
-            }
-
-            if (string.IsNullOrWhiteSpace(eos.ProductUserId))
-            {
-                return new LinkedAccount
-                {
-                    Status = "Your local EOS Product User ID is unavailable."
-                };
+                    Status = "EOS is not initialized."
+                });
             }
 
             ConnectInterface connect =
@@ -434,29 +442,23 @@ internal static class AccountGrabbaTools
 
             if (connect == null)
             {
-                return new LinkedAccount
+                return Task.FromResult(new LinkedAccount
                 {
                     Status = "EOS Connect is unavailable."
-                };
+                });
             }
 
-            ProductUserId targetProductUserId =
+            ProductUserId targetUserId =
                 ProductUserId.FromString(
                     new Utf8String(productUserId)
                 );
 
-            ProductUserId localProductUserId =
-                ProductUserId.FromString(
-                    new Utf8String(eos.ProductUserId)
-                );
-
-            if (targetProductUserId == null ||
-                localProductUserId == null)
+            if (targetUserId == null)
             {
-                return new LinkedAccount
+                return Task.FromResult(new LinkedAccount
                 {
-                    Status = "An EOS Product User ID could not be parsed."
-                };
+                    Status = "Invalid EOS Product User ID."
+                });
             }
 
             ExternalAccountType accountType =
@@ -464,75 +466,67 @@ internal static class AccountGrabbaTools
                     ? ExternalAccountType.Steam
                     : ExternalAccountType.Itchio;
 
-            var queryOptions = new QueryProductUserIdMappingsOptions
-            {
-                LocalUserId = localProductUserId,
-                ProductUserIds = new ProductUserId[]
+            var options =
+                new CopyProductUserExternalAccountByAccountTypeOptions
                 {
-                    targetProductUserId
-                }
-            };
+                    TargetUserId = targetUserId,
+                    AccountIdType = accountType
+                };
 
-            // The callback parameter is an IL2CPP callback wrapper in this
-            // build, not a normal C# delegate. Passing null avoids CS1660.
-            connect.QueryProductUserIdMappings(
-                ref queryOptions,
-                null,
-                null
-            );
-
-            DateTime deadline = DateTime.UtcNow.AddSeconds(10);
-            Result lastMappingResult = Result.NotFound;
-
-            while (DateTime.UtcNow < deadline)
-            {
-                var mappingOptions =
-                    new GetProductUserIdMappingOptions
-                    {
-                        LocalUserId = localProductUserId,
-                        TargetProductUserId = targetProductUserId,
-                        AccountIdType = accountType
-                    };
-
-                lastMappingResult = connect.GetProductUserIdMapping(
-                    ref mappingOptions,
-                    out Utf8String mappedAccountId
+            Result result =
+                connect.CopyProductUserExternalAccountByAccountType(
+                    ref options,
+                    out ExternalAccountInfo? externalAccount
                 );
 
-                if (lastMappingResult == Result.Success &&
-                    mappedAccountId != null)
+            if (result != Result.Success || !externalAccount.HasValue)
+            {
+                return Task.FromResult(new LinkedAccount
                 {
-                    string accountId = Clean(mappedAccountId.ToString());
-
-                    if (accountId.Length > 0)
-                    {
-                        return new LinkedAccount
-                        {
-                            AccountId = accountId,
-                            Status = "Linked account ID resolved through EOS Connect."
-                        };
-                    }
-                }
-
-                await Task.Delay(250).ConfigureAwait(false);
+                    Status =
+                        "EOS external account lookup returned: " + result +
+                        ". The account may not be available in the local EOS cache."
+                });
             }
 
-            return new LinkedAccount
+            ExternalAccountInfo account = externalAccount.Value;
+
+            string accountId = Clean(
+                account.AccountId == null
+                    ? ""
+                    : account.AccountId.ToString()
+            );
+
+            string displayName = Clean(
+                account.DisplayName == null
+                    ? ""
+                    : account.DisplayName.ToString()
+            );
+
+            if (accountId.Length == 0)
             {
-                Status =
-                    "EOS did not expose the linked account within 10 seconds. " +
-                    "Mapping result: " + lastMappingResult +
-                    ". Press Check Again."
-            };
+                return Task.FromResult(new LinkedAccount
+                {
+                    Status =
+                        "EOS found the external account record, but its account ID is empty."
+                });
+            }
+
+            return Task.FromResult(new LinkedAccount
+            {
+                AccountId = accountId,
+                DisplayName = displayName,
+                Status = displayName.Length > 0
+                    ? "EOS resolved the linked account: " + displayName
+                    : "EOS resolved the linked external account."
+            });
         }
         catch (Exception ex)
         {
-            return new LinkedAccount
+            return Task.FromResult(new LinkedAccount
             {
-                Status =
-                    "EOS linked-account lookup failed: " +
-                    Clean(ex.Message)
-            };
+                Status = "EOS lookup failed: " + Clean(ex.Message)
+            });
         }
     }
 
