@@ -14,24 +14,27 @@ internal static class TrollsPages
     private static void General(PageBuilder p)
     {
         p.Heading("Non-Host Lobby Crashers");
-        p.Info("Join someone else's lobby. Each overflow runs for up to 30 seconds and stops when the lobby disappears or you disconnect.");
 
         Row skin = p.Action("Skin Overflow", "Start", TrollTools.StartSkinOverflow,
-            "Continuously floods missing-skin RPCs. Pressing Start again restarts its 30-second timer.");
+            "Floods every available skin RPC for up to 30 seconds. Use in someone else's lobby.");
         skin.LiveLabel = () => TrollTools.SkinOverflowLabel;
+        skin.Also("Stop", TrollTools.StopSkinOverflow);
 
-        Row nullstorm = p.Action("Nullstorm", "Start", TrollTools.StartNullstorm,
-            "Uses the supplied missing-hat overflow. Starting it replaces any overflow already running.");
+        Row nullstorm = p.Action("Nullstorm", "Arm / Start", TrollTools.StartNullstorm,
+            "Nocturne's real Nullstorm: 350 malformed reliable packets per player. Press before joining, then join a public lobby; it fires automatically.");
         nullstorm.LiveLabel = () => TrollTools.NullstormLabel;
+        nullstorm.Also("Disarm", TrollTools.StopNullstorm);
+
+        p.Info("Nullstorm is blocked for Russian game/filter language and private lobbies, matching Nocturne.");
 
         p.Heading("Host Penalty");
         p.Action("Temp Ban All", "Ban All", TrollTools.TempBanAll,
             "Host only. Uses the supplied 98-packet leave-penalty routine and targets the other players, not you.").Sure().Host();
 
         p.Heading("Disconnect Player");
-        p.Info("Non-host disconnect uses Hydra's ventilation exploit. It needs a server-authoritative game with ShipStatus loaded and cannot disconnect the host.");
+        p.Info("In a lobby, sends a targeted Viper-style RPC overload. In-game, uses Hydra's ventilation exploit when server anticheat is present.");
         p.Switch("Anti-Rejoin", () => TrollTools.AntiRejoin, v => TrollTools.AntiRejoin = v,
-            "Automatically disconnects the last player you disconnected whenever they return. PUID or friend code tracking survives name changes.");
+            "Automatically disconnects the last successfully targeted player when they return. PUID or friend code tracking survives name changes.");
         p.Info("").GetText = () => TrollTools.WatchedStatus;
 
         List<PlayerControl> players = PlayerTools.All();
