@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Net.Http;
 using System.Text;
@@ -21,6 +22,11 @@ internal static class AccountGrabbaTools
         Timeout = TimeSpan.FromSeconds(15)
     };
 
+    private static readonly object CacheLock = new object();
+
+    private static readonly Dictionary<string, CachedAccount> AccountCache =
+        new Dictionary<string, CachedAccount>(StringComparer.Ordinal);
+
     private static PlayerControl selectedPlayer;
     private static string selectedProfileUrl = "";
     private static string selectedCopyText = "";
@@ -29,6 +35,26 @@ internal static class AccountGrabbaTools
     private static string selectedDetails =
         "Select Get Account beside a Steam, Epic, Microsoft Store, " +
         "macOS, or itch.io player.";
+
+    private sealed class CachedAccount
+    {
+        internal string Provider = "";
+        internal string AccountId = "";
+        internal string DisplayName = "";
+    }
+
+    private sealed class LinkedAccount
+    {
+        internal string AccountId = "";
+        internal string Status = "";
+    }
+
+    private sealed class SteamProfileResult
+    {
+        internal string Name = "";
+        internal string Details = "";
+        internal string Error = "";
+    }
 
     internal static string SelectedDetails => selectedDetails;
 
@@ -50,13 +76,38 @@ internal static class AccountGrabbaTools
             return "Platform data unavailable";
 
         PlatformSpecificData data = client.PlatformData;
-        string platform = FriendlyPlatform(data.Platform);
-        string platformName = Clean(data.PlatformName);
+        Platforms rawPlatform = data.Platform;
+        string platform = FriendlyPlatform(rawPlatform);
+        string provider = "";
 
-        if (platformName.Length > 0)
-            return $"{platform} • {platformName}";
+        if (IsSteamPlatform(rawPlatform))
+            provider = "Steam";
+        else if (rawPlatform == Platforms.StandaloneItch)
+            provider = "itch.io";
 
-        return platform;
+        if (provider.Length > 0 && player.Data != null)
+        {
+            string puid = Clean(player.Data.Puid);
+            CachedAccount cached = GetCachedAccount(puid);
+
+            if (cached != null && cached.Provider == provider)
+            {
+                string value = cached.DisplayName.Length > 0
+                    ? cached.DisplayName
+                    : cached.AccountId;
+
+                if (value.Length > 0)
+                    return $"{platform} • {provider}: {value}";
+            }
+        }
+
+        // PlatformName can literally be TESTNAME. Do not present that as
+        // though it were confirmed to be the player's Steam username.
+        string reportedName = UsefulPlatformName(data.PlatformName);
+
+        return reportedName.Length > 0
+            ? $"{platform} • {reportedName}"
+            : platform;
     }
 
     internal static void Select(PlayerControl player)
@@ -64,6 +115,7 @@ internal static class AccountGrabbaTools
         if (!PlayerTools.Here(player))
         {
             selectedDetails = "That player is no longer in the lobby.";
+            selectedCopyText = selectedDetails;
             return;
         }
 
@@ -86,6 +138,7 @@ internal static class AccountGrabbaTools
 
         PlatformSpecificData data = client.PlatformData;
         Platforms platform = data.Platform;
+        string reportedPlatformName = Clean(data.PlatformName);
 
         var text = new StringBuilder();
 
@@ -99,146 +152,62 @@ internal static class AccountGrabbaTools
 
         if (player.Data != null)
         {
-            AddLine(text, "Among Us friend code", player.Data.FriendCode);
+            AddLine(
+                text,
+                "Among Us friend code",
+                player.Data.FriendCode
+            );
 
-            // In this game version, the remote player's EOS Product User ID
-            // is stored here, not on PlatformSpecificData.
             productUserId = Clean(player.Data.Puid);
 
-            AddLine(text, "EOS Product User ID", productUserId);
-        }
-
-        AddLine(text, "Platform display name", data.PlatformName);
-
-        string provider = "";
-        string linkedId = "";
-        string linkedName = "";
-        string resolveStatus = "";
-
-        if (platform == Platforms.StandaloneSteamPC ||
-            platform == Platforms.StandaloneItch)
-        {
-            ResolveLinkedAccount(
-                data,
-                productUserId,
-                platform,
-                out provider,
-                out linkedId,
-                out linkedName,
-                out resolveStatus
+            AddLine(
+                text,
+                "EOS Product User ID",
+                productUserId
             );
         }
 
-        if (provider.Length == 0)
-        {
-            if (platform == Platforms.StandaloneSteamPC)
-                provider = "Steam";
-            else if (platform == Platforms.StandaloneItch)
-                provider = "itch.io";
-        }
+        AddLine(
+            text,
+            "Name reported by Among Us",
+            reportedPlatformName
+        );
 
-        if (linkedName.Length == 0)
-            linkedName = Clean(data.PlatformName);
-
-        text.AppendLine();
-        text.AppendLine("Linked accounts");
-
-        if (provider.Length > 0 &&
-            (linkedName.Length > 0 || linkedId.Length > 0))
-        {
-            text.Append(provider);
-            text.Append(": ");
-
-            if (linkedName.Length > 0)
-                text.Append(linkedName);
-
-            if (linkedId.Length > 0)
-            {
-                if (linkedName.Length > 0)
-                    text.Append("  ");
-
-                text.Append(linkedId);
-            }
-
-            text.AppendLine();
-        }
-
-        string steamId = "";
-
-        if (platform == Platforms.StandaloneSteamPC)
-        {
-            steamId = NormalizeSteamId64(linkedId);
-
-            if (steamId.Length > 0)
-            {
-                string friendCode = SteamFriendCode(steamId);
-
-                AddLine(text, "SteamID64", steamId);
-                AddLine(text, "Steam friend code", friendCode);
-
-                selectedProfileUrl =
-                    "https://steamcommunity.com/profiles/" + steamId;
-
-                text.Append("Steam profile: ");
-                text.AppendLine(selectedProfileUrl);
-            }
-            else
-            {
-                text.AppendLine(
-                    "The linked SteamID64 was not available from EOS yet. " +
-                    "Wait a moment and press Check Again."
-                );
-            }
-        }
-        else if (platform == Platforms.StandaloneItch)
-        {
-            AddLine(text, "itch.io account ID", linkedId);
-            AddLine(text, "itch.io account name", linkedName);
-
-            if (linkedName.Length > 0)
-            {
-                selectedProfileUrl =
-                    "https://itch.io/profile/" +
-                    Uri.EscapeDataString(linkedName);
-
-                text.Append("itch.io profile: ");
-                text.AppendLine(selectedProfileUrl);
-            }
-        }
-        else
-        {
-            text.AppendLine(
-                "This PC platform does not use the Steam/itch.io " +
-                "linked-account lookup."
-            );
-        }
-
-        if (resolveStatus.Length > 0 &&
-            linkedId.Length == 0)
-        {
-            text.Append("EOS status: ");
-            text.AppendLine(resolveStatus);
-        }
+        bool steam = IsSteamPlatform(platform);
+        bool itch = platform == Platforms.StandaloneItch;
 
         string baseDetails = text.ToString();
 
-        selectedDetails = baseDetails;
-        selectedCopyText = baseDetails;
+        if (!steam && !itch)
+        {
+            string unsupported =
+                baseDetails +
+                "\nThis PC platform does not use the Steam/itch.io " +
+                "linked-account lookup.";
 
-        MenuPlugin.Window.Say(
-            linkedId.Length > 0
-                ? $"Found {provider} account data for {playerName}."
-                : $"Loaded platform data for {playerName}."
+            SetSelected(requestVersion, unsupported);
+
+            MenuPlugin.Window.Say(
+                $"Loaded platform data for {playerName}."
+            );
+
+            return;
+        }
+
+        SetSelected(
+            requestVersion,
+            baseDetails +
+            "\nQuerying EOS Connect for the linked account..."
         );
 
-        if (steamId.Length > 0)
-        {
-            _ = LoadSteamProfileAsync(
-                requestVersion,
-                steamId,
-                baseDetails
-            );
-        }
+        _ = LoadSelectedAccountAsync(
+            requestVersion,
+            playerName,
+            productUserId,
+            platform,
+            reportedPlatformName,
+            baseDetails
+        );
     }
 
     internal static void Refresh()
@@ -281,43 +250,222 @@ internal static class AccountGrabbaTools
         );
     }
 
-    private static void ResolveLinkedAccount(
-        PlatformSpecificData data,
+    private static async Task LoadSelectedAccountAsync(
+        int requestVersion,
+        string playerName,
         string productUserId,
         Platforms platform,
-        out string provider,
-        out string accountId,
-        out string displayName,
-        out string status)
+        string reportedPlatformName,
+        string baseDetails)
     {
-        provider = platform == Platforms.StandaloneSteamPC
-            ? "Steam"
-            : "itch.io";
+        bool steam = IsSteamPlatform(platform);
+        string provider = steam ? "Steam" : "itch.io";
 
-        accountId = "";
-        displayName = Clean(data.PlatformName);
-        status = "";
+        LinkedAccount linked = await ResolveLinkedAccountAsync(
+            productUserId,
+            platform
+        ).ConfigureAwait(false);
 
-        try
+        if (requestVersion != lookupVersion)
+            return;
+
+        if (linked.AccountId.Length == 0)
         {
-            if (productUserId.Length == 0)
+            var failed = new StringBuilder(baseDetails);
+
+            failed.AppendLine();
+            failed.AppendLine("Linked accounts");
+            failed.Append(provider);
+            failed.AppendLine(": not resolved yet");
+            failed.Append("EOS status: ");
+            failed.AppendLine(linked.Status);
+
+            SetSelected(requestVersion, failed.ToString());
+
+            MenuPlugin.Window.Say(
+                $"EOS could not resolve the {provider} account for {playerName}."
+            );
+
+            return;
+        }
+
+        if (steam)
+        {
+            string steamId = NormalizeSteamId64(linked.AccountId);
+
+            if (steamId.Length == 0)
             {
-                status = "The player has no EOS Product User ID.";
+                string invalid =
+                    baseDetails +
+                    "\nLinked accounts\n" +
+                    "Steam external account ID: " +
+                    linked.AccountId +
+                    "\nThe value returned by EOS was not a recognized Steam ID.";
+
+                SetSelected(requestVersion, invalid);
                 return;
             }
 
+            string friendCode = SteamFriendCode(steamId);
+            string profileUrl =
+                "https://steamcommunity.com/profiles/" + steamId;
+
+            selectedProfileUrl = profileUrl;
+
+            SaveCachedAccount(
+                productUserId,
+                "Steam",
+                steamId,
+                ""
+            );
+
+            string loading = BuildSteamDetails(
+                baseDetails,
+                steamId,
+                friendCode,
+                profileUrl,
+                ""
+            );
+
+            SetSelected(
+                requestVersion,
+                loading + "\nPublic Steam profile: loading..."
+            );
+
+            SteamProfileResult profile =
+                await LoadSteamProfileAsync(steamId)
+                    .ConfigureAwait(false);
+
+            if (requestVersion != lookupVersion)
+                return;
+
+            SaveCachedAccount(
+                productUserId,
+                "Steam",
+                steamId,
+                profile.Name
+            );
+
+            var completed = new StringBuilder(
+                BuildSteamDetails(
+                    baseDetails,
+                    steamId,
+                    friendCode,
+                    profileUrl,
+                    profile.Name
+                )
+            );
+
+            if (profile.Error.Length > 0)
+            {
+                completed.AppendLine();
+                completed.Append("Public Steam profile: ");
+                completed.AppendLine(profile.Error);
+                completed.AppendLine(
+                    "The SteamID64 and friend code above are still valid. " +
+                    "You can open the profile manually."
+                );
+            }
+            else
+            {
+                completed.Append(profile.Details);
+            }
+
+            SetSelected(requestVersion, completed.ToString());
+
+            MenuPlugin.Window.Say(
+                profile.Name.Length > 0
+                    ? $"Found Steam account {profile.Name} for {playerName}."
+                    : $"Found SteamID64 {steamId} for {playerName}."
+            );
+
+            return;
+        }
+
+        // EOS supplies the itch.io account ID. The game's PlatformName is
+        // only used as a display-name fallback and TESTNAME is ignored.
+        string itchName = UsefulPlatformName(reportedPlatformName);
+
+        SaveCachedAccount(
+            productUserId,
+            "itch.io",
+            linked.AccountId,
+            itchName
+        );
+
+        var itchText = new StringBuilder(baseDetails);
+
+        itchText.AppendLine();
+        itchText.AppendLine("Linked accounts");
+        itchText.Append("itch.io: ");
+
+        if (itchName.Length > 0)
+        {
+            itchText.Append(itchName);
+            itchText.Append("  ");
+        }
+
+        itchText.AppendLine(linked.AccountId);
+
+        AddLine(
+            itchText,
+            "itch.io account ID",
+            linked.AccountId
+        );
+
+        AddLine(
+            itchText,
+            "itch.io account name",
+            itchName
+        );
+
+        if (itchName.Length > 0)
+        {
+            selectedProfileUrl =
+                "https://itch.io/profile/" +
+                Uri.EscapeDataString(itchName);
+
+            itchText.Append("itch.io profile: ");
+            itchText.AppendLine(selectedProfileUrl);
+        }
+
+        SetSelected(requestVersion, itchText.ToString());
+
+        MenuPlugin.Window.Say(
+            $"Found itch.io account data for {playerName}."
+        );
+    }
+
+    private static async Task<LinkedAccount> ResolveLinkedAccountAsync(
+        string productUserId,
+        Platforms platform)
+    {
+        if (productUserId.Length == 0)
+        {
+            return new LinkedAccount
+            {
+                Status = "The player has no EOS Product User ID."
+            };
+        }
+
+        try
+        {
             EOSManager eos = EOSManager.Instance;
 
             if (eos == null || eos.PlatformInterface == null)
             {
-                status = "EOS is not initialized yet.";
-                return;
+                return new LinkedAccount
+                {
+                    Status = "EOS is not initialized yet."
+                };
             }
 
             if (string.IsNullOrWhiteSpace(eos.ProductUserId))
             {
-                status = "Your local EOS Product User ID is unavailable.";
-                return;
+                return new LinkedAccount
+                {
+                    Status = "Your local EOS Product User ID is unavailable."
+                };
             }
 
             ConnectInterface connect =
@@ -325,11 +473,12 @@ internal static class AccountGrabbaTools
 
             if (connect == null)
             {
-                status = "EOS Connect is unavailable.";
-                return;
+                return new LinkedAccount
+                {
+                    Status = "EOS Connect is unavailable."
+                };
             }
 
-            // Convert the game's string PUIDs into EOS ProductUserId handles.
             ProductUserId targetProductUserId =
                 ProductUserId.FromString(
                     new Utf8String(productUserId)
@@ -343,57 +492,121 @@ internal static class AccountGrabbaTools
             if (targetProductUserId == null ||
                 localProductUserId == null)
             {
-                status = "The EOS Product User ID could not be parsed.";
-                return;
+                return new LinkedAccount
+                {
+                    Status = "An EOS Product User ID could not be parsed."
+                };
             }
 
             ExternalAccountType accountType =
-                platform == Platforms.StandaloneSteamPC
+                IsSteamPlatform(platform)
                     ? ExternalAccountType.Steam
                     : ExternalAccountType.Itchio;
 
-            var mappingOptions = new GetProductUserIdMappingOptions
+            var completion =
+                new TaskCompletionSource<LinkedAccount>();
+
+            /*
+             * IMPORTANT:
+             * GetProductUserIdMapping reads cached mappings. Query the remote
+             * PUID first, then read the mapping inside the query callback.
+             */
+            var queryOptions = new QueryProductUserIdMappingsOptions
             {
                 LocalUserId = localProductUserId,
-                TargetProductUserId = targetProductUserId,
-                AccountIdType = accountType
+                ProductUserIds = new ProductUserId[]
+                {
+                    targetProductUserId
+                }
             };
 
-            Result mappingResult = connect.GetProductUserIdMapping(
-                ref mappingOptions,
-                out Utf8String mappedAccountId
+            connect.QueryProductUserIdMappings(
+                ref queryOptions,
+                null,
+                (ref QueryProductUserIdMappingsCallbackInfo callback) =>
+                {
+                    var result = new LinkedAccount();
+
+                    try
+                    {
+                        var mappingOptions =
+                            new GetProductUserIdMappingOptions
+                            {
+                                LocalUserId = localProductUserId,
+                                TargetProductUserId = targetProductUserId,
+                                AccountIdType = accountType
+                            };
+
+                        Result mappingResult =
+                            connect.GetProductUserIdMapping(
+                                ref mappingOptions,
+                                out Utf8String mappedAccountId
+                            );
+
+                        if (mappingResult == Result.Success &&
+                            mappedAccountId != null)
+                        {
+                            result.AccountId =
+                                Clean(mappedAccountId.ToString());
+                        }
+
+                        if (result.AccountId.Length > 0)
+                        {
+                            result.Status =
+                                "Linked account ID resolved through EOS Connect.";
+                        }
+                        else
+                        {
+                            result.Status =
+                                $"EOS query: {callback.ResultCode}; " +
+                                $"EOS mapping: {mappingResult}. " +
+                                "The game deployment may not expose that " +
+                                "external account type for this player.";
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        result.Status =
+                            "EOS mapping failed: " + Clean(ex.Message);
+                    }
+
+                    completion.TrySetResult(result);
+                }
             );
 
-            if (mappingResult == Result.Success)
+            Task finished = await Task.WhenAny(
+                completion.Task,
+                Task.Delay(TimeSpan.FromSeconds(10))
+            ).ConfigureAwait(false);
+
+            if (finished != completion.Task)
             {
-                accountId = Clean(mappedAccountId.ToString());
+                return new LinkedAccount
+                {
+                    Status =
+                        "EOS did not answer QueryProductUserIdMappings " +
+                        "within 10 seconds. Press Check Again."
+                };
             }
 
-            if (accountId.Length > 0)
-            {
-                status =
-                    "Linked account ID resolved through EOS Connect.";
-
-                return;
-            }
-
-            status =
-                $"EOS mapping result: {mappingResult}. The remote player's " +
-                "linked account may not be cached yet. Press Check Again " +
-                "after a few seconds.";
+            return await completion.Task.ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            status =
-                "EOS linked-account lookup failed: " + ex.Message;
+            return new LinkedAccount
+            {
+                Status =
+                    "EOS linked-account lookup failed: " +
+                    Clean(ex.Message)
+            };
         }
     }
 
-    private static async Task LoadSteamProfileAsync(
-        int requestVersion,
-        string steamId,
-        string baseDetails)
+    private static async Task<SteamProfileResult> LoadSteamProfileAsync(
+        string steamId)
     {
+        var result = new SteamProfileResult();
+
         try
         {
             string url =
@@ -423,17 +636,12 @@ internal static class AccountGrabbaTools
                 await response.Content.ReadAsStringAsync()
                     .ConfigureAwait(false);
 
-            if (requestVersion != lookupVersion)
-                return;
-
             if (!response.IsSuccessStatusCode)
             {
-                selectedDetails =
-                    baseDetails +
-                    "\nSteam public lookup: HTTP " +
-                    (int)response.StatusCode;
+                result.Error =
+                    "HTTP " + (int)response.StatusCode;
 
-                return;
+                return result;
             }
 
             XDocument document = XDocument.Parse(body);
@@ -441,128 +649,149 @@ internal static class AccountGrabbaTools
 
             if (root == null)
             {
-                selectedDetails =
-                    baseDetails +
-                    "\nSteam public lookup returned an empty response.";
-
-                return;
+                result.Error = "Steam returned an empty response.";
+                return result;
             }
 
             if (root.Name.LocalName == "response")
             {
                 string error = XmlValue(root, "error");
 
-                selectedDetails =
-                    baseDetails +
-                    "\nSteam public lookup: " +
-                    (error.Length > 0
-                        ? error
-                        : "No public profile returned.");
+                result.Error = error.Length > 0
+                    ? error
+                    : "No public profile was returned.";
 
-                return;
+                return result;
             }
 
-            var profile = new StringBuilder(baseDetails);
+            result.Name = XmlValue(root, "steamID");
 
-            profile.AppendLine();
-            profile.AppendLine("Public Steam profile");
+            var details = new StringBuilder();
 
-            AddLine(
-                profile,
-                "Name",
-                XmlValue(root, "steamID")
-            );
+            details.AppendLine();
+            details.AppendLine("Public Steam profile");
 
-            AddLine(
-                profile,
-                "Real name",
-                XmlValue(root, "realname")
-            );
-
-            AddLine(
-                profile,
-                "Country",
-                XmlValue(root, "location")
-            );
-
-            AddLine(
-                profile,
-                "State",
-                XmlValue(root, "onlineState")
-            );
-
-            AddLine(
-                profile,
-                "Profile visibility",
-                XmlValue(root, "privacyState")
-            );
-
-            AddLine(
-                profile,
-                "Created",
-                XmlValue(root, "memberSince")
-            );
-
-            AddLine(
-                profile,
-                "Custom URL",
-                XmlValue(root, "customURL")
-            );
-
-            AddLine(
-                profile,
-                "VAC banned",
-                XmlValue(root, "vacBanned")
-            );
-
-            AddLine(
-                profile,
-                "Trade ban",
-                XmlValue(root, "tradeBanState")
-            );
-
-            AddLine(
-                profile,
-                "Limited account",
-                XmlValue(root, "isLimitedAccount")
-            );
-
-            AddLine(
-                profile,
-                "Avatar",
-                XmlValue(root, "avatarFull")
-            );
+            AddLine(details, "Name", result.Name);
+            AddLine(details, "Real name", XmlValue(root, "realname"));
+            AddLine(details, "Country", XmlValue(root, "location"));
+            AddLine(details, "State", XmlValue(root, "onlineState"));
+            AddLine(details, "Profile visibility", XmlValue(root, "privacyState"));
+            AddLine(details, "Created", XmlValue(root, "memberSince"));
+            AddLine(details, "Custom URL", XmlValue(root, "customURL"));
+            AddLine(details, "VAC banned", XmlValue(root, "vacBanned"));
+            AddLine(details, "Trade ban", XmlValue(root, "tradeBanState"));
+            AddLine(details, "Limited account", XmlValue(root, "isLimitedAccount"));
+            AddLine(details, "Avatar", XmlValue(root, "avatarFull"));
 
             string summary = XmlValue(root, "summary");
 
             if (summary.Length > 0)
             {
-                profile.Append("Summary: ");
-                profile.AppendLine(summary);
+                details.Append("Summary: ");
+                details.AppendLine(summary);
             }
 
-            selectedDetails = profile.ToString();
+            result.Details = details.ToString();
         }
         catch (TaskCanceledException)
         {
-            if (requestVersion == lookupVersion)
-            {
-                selectedDetails =
-                    baseDetails +
-                    "\nSteam public lookup timed out. " +
-                    "You can still open the profile manually.";
-            }
+            result.Error = "The public profile request timed out.";
         }
         catch (Exception ex)
         {
-            if (requestVersion == lookupVersion)
+            result.Error =
+                "Profile lookup failed: " + Clean(ex.Message);
+        }
+
+        return result;
+    }
+
+    private static string BuildSteamDetails(
+        string baseDetails,
+        string steamId,
+        string friendCode,
+        string profileUrl,
+        string steamName)
+    {
+        var text = new StringBuilder(baseDetails);
+
+        text.AppendLine();
+        text.AppendLine("Linked accounts");
+        text.Append("Steam: ");
+
+        if (steamName.Length > 0)
+        {
+            text.Append(steamName);
+            text.Append("  ");
+        }
+
+        text.AppendLine(steamId);
+
+        AddLine(text, "SteamID64", steamId);
+        AddLine(text, "Steam friend code", friendCode);
+
+        text.Append("Steam profile: ");
+        text.AppendLine(profileUrl);
+
+        return text.ToString();
+    }
+
+    private static void SetSelected(int version, string details)
+    {
+        if (version != lookupVersion)
+            return;
+
+        selectedDetails = details;
+        selectedCopyText = details;
+    }
+
+    private static CachedAccount GetCachedAccount(string puid)
+    {
+        if (puid.Length == 0)
+            return null;
+
+        lock (CacheLock)
+        {
+            return AccountCache.TryGetValue(
+                puid,
+                out CachedAccount account
+            ) ? account : null;
+        }
+    }
+
+    private static void SaveCachedAccount(
+        string puid,
+        string provider,
+        string accountId,
+        string displayName)
+    {
+        if (puid.Length == 0)
+            return;
+
+        accountId = Clean(accountId);
+        displayName = Clean(displayName);
+
+        lock (CacheLock)
+        {
+            // Prevent an extremely long session from growing the cache forever.
+            if (AccountCache.Count >= 256)
+                AccountCache.Clear();
+
+            if (!AccountCache.TryGetValue(
+                    puid,
+                    out CachedAccount account))
             {
-                selectedDetails =
-                    baseDetails +
-                    "\nSteam public lookup failed: " +
-                    ex.Message +
-                    "\nYou can still open the profile manually.";
+                account = new CachedAccount();
+                AccountCache[puid] = account;
             }
+
+            account.Provider = provider;
+
+            if (accountId.Length > 0)
+                account.AccountId = accountId;
+
+            if (displayName.Length > 0)
+                account.DisplayName = displayName;
         }
     }
 
@@ -579,17 +808,22 @@ internal static class AccountGrabbaTools
                 CultureInfo.InvariantCulture,
                 out ulong numeric))
         {
-            // A normal individual SteamID64 is normally in this range.
-            // Keep accepting other numeric values in case EOS returns an
-            // account representation that needs conversion below.
-            return numeric.ToString(CultureInfo.InvariantCulture);
+            // EOS normally supplies SteamID64 directly. Also tolerate a raw
+            // 32-bit Steam account ID if an SDK/deployment returns one.
+            if (numeric >= SteamId64Base)
+                return numeric.ToString(CultureInfo.InvariantCulture);
+
+            if (numeric <= uint.MaxValue)
+            {
+                return (SteamId64Base + numeric)
+                    .ToString(CultureInfo.InvariantCulture);
+            }
         }
 
         // Support [U:1:accountId].
         if (value.StartsWith(
                 "[U:1:",
-                StringComparison.Ordinal
-            ) &&
+                StringComparison.Ordinal) &&
             value.EndsWith("]", StringComparison.Ordinal))
         {
             string accountPart = value.Substring(
@@ -607,8 +841,7 @@ internal static class AccountGrabbaTools
         // Support STEAM_1:Y:Z and STEAM_0:Y:Z.
         if (value.StartsWith(
                 "STEAM_",
-                StringComparison.OrdinalIgnoreCase
-            ))
+                StringComparison.OrdinalIgnoreCase))
         {
             string[] parts = value.Split(':');
 
@@ -668,6 +901,12 @@ internal static class AccountGrabbaTools
         return null;
     }
 
+    private static bool IsSteamPlatform(Platforms platform)
+    {
+        return platform == Platforms.StandaloneSteamPC ||
+               platform.ToString() == "StandaloneSteamDeck";
+    }
+
     private static bool IsPcPlatform(Platforms platform)
     {
         return platform.ToString().StartsWith(
@@ -716,6 +955,20 @@ internal static class AccountGrabbaTools
             default:
                 return platform.ToString();
         }
+    }
+
+    private static string UsefulPlatformName(string value)
+    {
+        value = Clean(value);
+
+        if (value.Equals(
+                "TESTNAME",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return "";
+        }
+
+        return value;
     }
 
     private static string XmlValue(XElement root, string name)
