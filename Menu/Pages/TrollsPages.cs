@@ -21,7 +21,7 @@ internal static class TrollsPages
         skin.Also("Stop", TrollTools.StopSkinOverflow);
 
         Row nullstorm = p.Action("Nullstorm", "Arm / Start", TrollTools.StartNullstorm,
-            "Nocturne's real Nullstorm: 350 malformed reliable packets per player. Press before joining, then join a public lobby; it fires automatically.");
+            "Press before joining, then join a public lobby. It waits for the lobby, applies a 2-second delay, then sends paced Nocturne packet bursts.");
         nullstorm.LiveLabel = () => TrollTools.NullstormLabel;
         nullstorm.Also("Disarm", TrollTools.StopNullstorm);
 
@@ -29,12 +29,12 @@ internal static class TrollsPages
 
         p.Heading("Host Penalty");
         p.Action("Temp Ban All", "Ban All", TrollTools.TempBanAll,
-            "Host only. Uses the supplied 98-packet leave-penalty routine and targets the other players, not you.").Sure().Host();
+            "Host only. Sends the supplied 98-packet burst and issues real host bans to everyone except you. Does not call StartGame or despawn the lobby.").Sure().Host();
 
         p.Heading("Disconnect Player");
-        p.Info("In a lobby, sends a targeted Viper-style RPC overload. In-game, uses Hydra's ventilation exploit when server anticheat is present.");
+        p.Info("In a lobby, sends targeted Nocturne-style packets only to the chosen player. In-game, retains the working Hydra ventilation disconnect.");
         p.Switch("Anti-Rejoin", () => TrollTools.AntiRejoin, v => TrollTools.AntiRejoin = v,
-            "Automatically disconnects the last successfully targeted player when they return. PUID or friend code tracking survives name changes.");
+            "Automatically disconnects the last targeted player when they return. PUID or friend code tracking survives name changes.");
         p.Info("").GetText = () => TrollTools.WatchedStatus;
 
         List<PlayerControl> players = PlayerTools.All();
