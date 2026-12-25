@@ -33,8 +33,7 @@ internal static class AccountGrabbaTools
     private static int lookupVersion;
 
     private static string selectedDetails =
-        "Select Get Account beside a Steam, Epic, Microsoft Store, " +
-        "macOS, or itch.io player.";
+        "Select Get Account beside a Steam, Epic, Microsoft Store, macOS, or itch.io player.";
 
     private sealed class CachedAccount
     {
@@ -61,11 +60,9 @@ internal static class AccountGrabbaTools
     internal static bool IsPc(PlayerControl player)
     {
         ClientData client = FindClient(player);
-
-        if (client == null || client.PlatformData == null)
-            return false;
-
-        return IsPcPlatform(client.PlatformData.Platform);
+        return client != null &&
+               client.PlatformData != null &&
+               IsPcPlatform(client.PlatformData.Platform);
     }
 
     internal static string Summary(PlayerControl player)
@@ -101,8 +98,6 @@ internal static class AccountGrabbaTools
             }
         }
 
-        // PlatformName can literally be TESTNAME. Do not present that as
-        // though it were confirmed to be the player's Steam username.
         string reportedName = UsefulPlatformName(data.PlatformName);
 
         return reportedName.Length > 0
@@ -123,7 +118,6 @@ internal static class AccountGrabbaTools
         selectedProfileUrl = "";
 
         int requestVersion = Interlocked.Increment(ref lookupVersion);
-
         string playerName = PlayerTools.Name(player);
         ClientData client = FindClient(player);
 
@@ -152,40 +146,25 @@ internal static class AccountGrabbaTools
 
         if (player.Data != null)
         {
-            AddLine(
-                text,
-                "Among Us friend code",
-                player.Data.FriendCode
-            );
+            AddLine(text, "Among Us friend code", player.Data.FriendCode);
 
             productUserId = Clean(player.Data.Puid);
-
-            AddLine(
-                text,
-                "EOS Product User ID",
-                productUserId
-            );
+            AddLine(text, "EOS Product User ID", productUserId);
         }
 
-        AddLine(
-            text,
-            "Name reported by Among Us",
-            reportedPlatformName
-        );
+        AddLine(text, "Name reported by Among Us", reportedPlatformName);
 
         bool steam = IsSteamPlatform(platform);
         bool itch = platform == Platforms.StandaloneItch;
-
         string baseDetails = text.ToString();
 
         if (!steam && !itch)
         {
-            string unsupported =
+            SetSelected(
+                requestVersion,
                 baseDetails +
-                "\nThis PC platform does not use the Steam/itch.io " +
-                "linked-account lookup.";
-
-            SetSelected(requestVersion, unsupported);
+                "\nThis PC platform does not use the Steam/itch.io linked-account lookup."
+            );
 
             MenuPlugin.Window.Say(
                 $"Loaded platform data for {playerName}."
@@ -212,8 +191,7 @@ internal static class AccountGrabbaTools
 
     internal static void Refresh()
     {
-        if (selectedPlayer == null ||
-            !PlayerTools.Here(selectedPlayer))
+        if (selectedPlayer == null || !PlayerTools.Here(selectedPlayer))
         {
             selectedDetails = "Select a PC player first.";
             return;
@@ -244,10 +222,7 @@ internal static class AccountGrabbaTools
         }
 
         GUIUtility.systemCopyBuffer = selectedCopyText;
-
-        MenuPlugin.Window.Say(
-            "Account identifiers copied to the clipboard."
-        );
+        MenuPlugin.Window.Say("Account identifiers copied to the clipboard.");
     }
 
     private static async Task LoadSelectedAccountAsync(
@@ -295,14 +270,14 @@ internal static class AccountGrabbaTools
 
             if (steamId.Length == 0)
             {
-                string invalid =
+                SetSelected(
+                    requestVersion,
                     baseDetails +
-                    "\nLinked accounts\n" +
-                    "Steam external account ID: " +
+                    "\nLinked accounts\nSteam external account ID: " +
                     linked.AccountId +
-                    "\nThe value returned by EOS was not a recognized Steam ID.";
+                    "\nThe value returned by EOS was not a recognized Steam ID."
+                );
 
-                SetSelected(requestVersion, invalid);
                 return;
             }
 
@@ -312,12 +287,7 @@ internal static class AccountGrabbaTools
 
             selectedProfileUrl = profileUrl;
 
-            SaveCachedAccount(
-                productUserId,
-                "Steam",
-                steamId,
-                ""
-            );
+            SaveCachedAccount(productUserId, "Steam", steamId, "");
 
             string loading = BuildSteamDetails(
                 baseDetails,
@@ -333,8 +303,7 @@ internal static class AccountGrabbaTools
             );
 
             SteamProfileResult profile =
-                await LoadSteamProfileAsync(steamId)
-                    .ConfigureAwait(false);
+                await LoadSteamProfileAsync(steamId).ConfigureAwait(false);
 
             if (requestVersion != lookupVersion)
                 return;
@@ -382,8 +351,6 @@ internal static class AccountGrabbaTools
             return;
         }
 
-        // EOS supplies the itch.io account ID. The game's PlatformName is
-        // only used as a display-name fallback and TESTNAME is ignored.
         string itchName = UsefulPlatformName(reportedPlatformName);
 
         SaveCachedAccount(
@@ -407,17 +374,8 @@ internal static class AccountGrabbaTools
 
         itchText.AppendLine(linked.AccountId);
 
-        AddLine(
-            itchText,
-            "itch.io account ID",
-            linked.AccountId
-        );
-
-        AddLine(
-            itchText,
-            "itch.io account name",
-            itchName
-        );
+        AddLine(itchText, "itch.io account ID", linked.AccountId);
+        AddLine(itchText, "itch.io account name", itchName);
 
         if (itchName.Length > 0)
         {
@@ -436,6 +394,9 @@ internal static class AccountGrabbaTools
         );
     }
 
+    // FIXED: No lambda or managed delegate is passed to the IL2CPP callback.
+    // EOS is queried with a null completion callback, then its mapping cache
+    // is polled until the mapping appears or the timeout expires.
     private static async Task<LinkedAccount> ResolveLinkedAccountAsync(
         string productUserId,
         Platforms platform)
@@ -503,14 +464,6 @@ internal static class AccountGrabbaTools
                     ? ExternalAccountType.Steam
                     : ExternalAccountType.Itchio;
 
-            var completion =
-                new TaskCompletionSource<LinkedAccount>();
-
-            /*
-             * IMPORTANT:
-             * GetProductUserIdMapping reads cached mappings. Query the remote
-             * PUID first, then read the mapping inside the query callback.
-             */
             var queryOptions = new QueryProductUserIdMappingsOptions
             {
                 LocalUserId = localProductUserId,
@@ -520,76 +473,57 @@ internal static class AccountGrabbaTools
                 }
             };
 
+            // The callback parameter is an IL2CPP callback wrapper in this
+            // build, not a normal C# delegate. Passing null avoids CS1660.
             connect.QueryProductUserIdMappings(
                 ref queryOptions,
                 null,
-                (ref QueryProductUserIdMappingsCallbackInfo callback) =>
-                {
-                    var result = new LinkedAccount();
-
-                    try
-                    {
-                        var mappingOptions =
-                            new GetProductUserIdMappingOptions
-                            {
-                                LocalUserId = localProductUserId,
-                                TargetProductUserId = targetProductUserId,
-                                AccountIdType = accountType
-                            };
-
-                        Result mappingResult =
-                            connect.GetProductUserIdMapping(
-                                ref mappingOptions,
-                                out Utf8String mappedAccountId
-                            );
-
-                        if (mappingResult == Result.Success &&
-                            mappedAccountId != null)
-                        {
-                            result.AccountId =
-                                Clean(mappedAccountId.ToString());
-                        }
-
-                        if (result.AccountId.Length > 0)
-                        {
-                            result.Status =
-                                "Linked account ID resolved through EOS Connect.";
-                        }
-                        else
-                        {
-                            result.Status =
-                                $"EOS query: {callback.ResultCode}; " +
-                                $"EOS mapping: {mappingResult}. " +
-                                "The game deployment may not expose that " +
-                                "external account type for this player.";
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        result.Status =
-                            "EOS mapping failed: " + Clean(ex.Message);
-                    }
-
-                    completion.TrySetResult(result);
-                }
+                null
             );
 
-            Task finished = await Task.WhenAny(
-                completion.Task,
-                Task.Delay(TimeSpan.FromSeconds(10))
-            ).ConfigureAwait(false);
+            DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+            Result lastMappingResult = Result.NotFound;
 
-            if (finished != completion.Task)
+            while (DateTime.UtcNow < deadline)
             {
-                return new LinkedAccount
+                var mappingOptions =
+                    new GetProductUserIdMappingOptions
+                    {
+                        LocalUserId = localProductUserId,
+                        TargetProductUserId = targetProductUserId,
+                        AccountIdType = accountType
+                    };
+
+                lastMappingResult = connect.GetProductUserIdMapping(
+                    ref mappingOptions,
+                    out Utf8String mappedAccountId
+                );
+
+                if (lastMappingResult == Result.Success &&
+                    mappedAccountId != null)
                 {
-                    Status =
-                        "EOS did not answer QueryProductUserIdMappings " +
-                        "within 10 seconds. Press Check Again."
-                };
+                    string accountId = Clean(mappedAccountId.ToString());
+
+                    if (accountId.Length > 0)
+                    {
+                        return new LinkedAccount
+                        {
+                            AccountId = accountId,
+                            Status = "Linked account ID resolved through EOS Connect."
+                        };
+                    }
+                }
+
+                await Task.Delay(250).ConfigureAwait(false);
             }
 
-            return await completion.Task.ConfigureAwait(false);
+            return new LinkedAccount
+            {
+                Status =
+                    "EOS did not expose the linked account within 10 seconds. " +
+                    "Mapping result: " + lastMappingResult +
+                    ". Press Check Again."
+            };
         }
         catch (Exception ex)
         {
@@ -614,10 +548,7 @@ internal static class AccountGrabbaTools
                 steamId +
                 "/?xml=1";
 
-            using var request = new HttpRequestMessage(
-                HttpMethod.Get,
-                url
-            );
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
 
             request.Headers.TryAddWithoutValidation(
                 "User-Agent",
@@ -633,14 +564,11 @@ internal static class AccountGrabbaTools
                 await Http.SendAsync(request).ConfigureAwait(false);
 
             string body =
-                await response.Content.ReadAsStringAsync()
-                    .ConfigureAwait(false);
+                await response.Content.ReadAsStringAsync().ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                result.Error =
-                    "HTTP " + (int)response.StatusCode;
-
+                result.Error = "HTTP " + (int)response.StatusCode;
                 return result;
             }
 
@@ -699,8 +627,7 @@ internal static class AccountGrabbaTools
         }
         catch (Exception ex)
         {
-            result.Error =
-                "Profile lookup failed: " + Clean(ex.Message);
+            result.Error = "Profile lookup failed: " + Clean(ex.Message);
         }
 
         return result;
@@ -773,7 +700,6 @@ internal static class AccountGrabbaTools
 
         lock (CacheLock)
         {
-            // Prevent an extremely long session from growing the cache forever.
             if (AccountCache.Count >= 256)
                 AccountCache.Clear();
 
@@ -808,8 +734,6 @@ internal static class AccountGrabbaTools
                 CultureInfo.InvariantCulture,
                 out ulong numeric))
         {
-            // EOS normally supplies SteamID64 directly. Also tolerate a raw
-            // 32-bit Steam account ID if an SDK/deployment returns one.
             if (numeric >= SteamId64Base)
                 return numeric.ToString(CultureInfo.InvariantCulture);
 
@@ -820,16 +744,10 @@ internal static class AccountGrabbaTools
             }
         }
 
-        // Support [U:1:accountId].
-        if (value.StartsWith(
-                "[U:1:",
-                StringComparison.Ordinal) &&
+        if (value.StartsWith("[U:1:", StringComparison.Ordinal) &&
             value.EndsWith("]", StringComparison.Ordinal))
         {
-            string accountPart = value.Substring(
-                5,
-                value.Length - 6
-            );
+            string accountPart = value.Substring(5, value.Length - 6);
 
             if (uint.TryParse(accountPart, out uint account))
             {
@@ -838,7 +756,6 @@ internal static class AccountGrabbaTools
             }
         }
 
-        // Support STEAM_1:Y:Z and STEAM_0:Y:Z.
         if (value.StartsWith(
                 "STEAM_",
                 StringComparison.OrdinalIgnoreCase))
@@ -849,11 +766,8 @@ internal static class AccountGrabbaTools
                 uint.TryParse(parts[1], out uint y) &&
                 uint.TryParse(parts[2], out uint z))
             {
-                return (
-                    SteamId64Base +
-                    y +
-                    (2UL * z)
-                ).ToString(CultureInfo.InvariantCulture);
+                return (SteamId64Base + y + (2UL * z))
+                    .ToString(CultureInfo.InvariantCulture);
             }
         }
 
@@ -921,37 +835,26 @@ internal static class AccountGrabbaTools
         {
             case "StandaloneSteamPC":
                 return "Steam (PC)";
-
             case "StandaloneEpicPC":
                 return "Epic Games (PC)";
-
             case "StandaloneMac":
                 return "macOS (PC)";
-
             case "StandaloneWin10":
                 return "Microsoft Store (PC)";
-
             case "StandaloneItch":
                 return "itch.io (PC)";
-
             case "StandaloneSteamDeck":
                 return "Steam Deck";
-
             case "Android":
                 return "Android";
-
             case "IPhone":
                 return "iPhone/iPad";
-
             case "Switch":
                 return "Nintendo Switch";
-
             case "Xbox":
                 return "Xbox";
-
             case "Playstation":
                 return "PlayStation";
-
             default:
                 return platform.ToString();
         }
@@ -961,12 +864,8 @@ internal static class AccountGrabbaTools
     {
         value = Clean(value);
 
-        if (value.Equals(
-                "TESTNAME",
-                StringComparison.OrdinalIgnoreCase))
-        {
+        if (value.Equals("TESTNAME", StringComparison.OrdinalIgnoreCase))
             return "";
-        }
 
         return value;
     }
