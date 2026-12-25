@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using AmongUs.Data;
+using AmongUs.InnerNet.GameDataMessages;
 using AmongUs.Matchmaking;
 using Hazel;
 using HydraMenu.network;
