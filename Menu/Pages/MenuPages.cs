@@ -1,5 +1,3 @@
-// The menu's categories, in order.
-
 using System.Collections.Generic;
 
 namespace HydralumMobile;
@@ -17,5 +15,6 @@ internal static class MenuPages
         SafetyPages.Make(),
         LooksChatPages.Make(),
         SettingsPages.Make(),
+        TrollsPages.Make(),
     };
 }
