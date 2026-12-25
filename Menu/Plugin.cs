@@ -22,18 +22,16 @@ public class MenuPlugin : BasePlugin
     public override void Load()
     {
         Platform.Log = Log;
-        Errors.Start();
         Platform.Bind(Config);
 
         Window = new MenuWindow(MenuPages.All());
-        Window.HideFloating = () => !Platform.GameLoaded || OldMenus.AnyOpen || SignIn.IsOpen;
+        Window.HideFloating = () => OldMenus.AnyOpen || SignIn.IsOpen;
         Window.OpenPc = OldMenus.Open;
         HydraShared.PickMenuType = MalumShared.PickMenuType = OldMenus.PickType;
         ScreenTools.Say = message => Window.Say(message);
         InputGuard.Install(new Harmony("com.newtabgames.hydralum.androidmenu"));
         AddComponent<MenuDriver>();
 
-        // Both menus carry a copy of the old floating button; this one replaces it.
         HydraShared.HasNewMenu = MalumShared.HasNewMenu = true;
         Log.LogInfo("Hydralum Menu ready");
     }
@@ -46,7 +44,6 @@ public class MenuDriver : MonoBehaviour
 
     public MenuDriver(IntPtr ptr) : base(ptr) { }
 
-    // Force DTLS is on by default now. Settings saved before that say off, so those are changed once.
     private static void DtlsOnce()
     {
         if (Platform.DtlsDone) return;
@@ -56,7 +53,6 @@ public class MenuDriver : MonoBehaviour
         global::HydraMenu.Hydra.config.SaveConfig(global::HydraMenu.Hydra.config.currentConfig);
     }
 
-    // The same for two that are off by default now.
     private static void OffOnce()
     {
         if (Platform.OffDone) return;
@@ -73,7 +69,6 @@ public class MenuDriver : MonoBehaviour
         global::HydraMenu.Hydra.config.SaveConfig(global::HydraMenu.Hydra.config.currentConfig);
     }
 
-    // Hydra and Malum ask the backend; this only reads their answer.
     private static string NeedsUpdate()
         => AppDomain.CurrentDomain.GetData("HydralumOutdated") is true
             ? (AppDomain.CurrentDomain.GetData("HydralumRequiredVersion") as string ?? "a newer one").TrimStart('v', 'V')
@@ -81,30 +76,20 @@ public class MenuDriver : MonoBehaviour
 
     private static void Log(string message) => Platform.Log.LogInfo(message);
 
-    // Swiping the game away comes after this, and would stop a save that is still being written.
-    private void OnApplicationPause(bool away)
-    {
-        if (!away || !started || removed) return;
-        try { Saving.Finish(); }
-        catch (Exception ex) { Platform.LogError($"Saving: {ex}"); }
-    }
-
     private void Update()
     {
         try
         {
             if (removed) return;
             Smooth.FrameStart();
-            if (global::MalumMenu.MalumMenu.isPanicked) { removed = true; KillLabel.Restore(); MenuPlugin.Window.Remove(); if (Platform.HighRefresh) RefreshRate.Ask(false); ScreenTools.Restore(); return; }
+            if (global::MalumMenu.MalumMenu.isPanicked) { removed = true; MenuPlugin.Window.Remove(); if (Platform.HighRefresh) RefreshRate.Ask(false); ScreenTools.Restore(); return; }
             if (!started)
             {
                 started = true;
                 Platform.StartTheme();
                 if (!Platform.Pc) OldMenus.CloseSmall();
-                Saving.Start();
                 DtlsOnce();
                 OffOnce();
-                Lag.On = Platform.FindLag;
                 Log($"Screen: {Screen.width}x{Screen.height}, phone {Platform.DisplaySize.x}x{Platform.DisplaySize.y}, density {Platform.Dpi}");
                 if (Platform.HighRefresh && RefreshRate.Ask(true)) global::MalumMenu.CheatToggles.unlockFps = true;
             }
@@ -115,48 +100,44 @@ public class MenuDriver : MonoBehaviour
             if (!updateShown && MenuPlugin.Window.ShowsUpdate)
             {
                 updateShown = true;
-                AppDomain.CurrentDomain.SetData(HydralumAndroidBrand.UpdateShownKey, true);   // Hydra and Malum stop drawing theirs over it
+                AppDomain.CurrentDomain.SetData(HydralumAndroidBrand.UpdateShownKey, true);
                 Log($"Update required: {MenuPlugin.Window.UpdateTo}");
             }
             TouchExtras.Tick();
-            KillLabel.Tick();
             HostTools.Tick();
+            TrollTools.Tick();
             LookTools.Tick();
             SignIn.Tick();
             EditedFiles.Tick();
             Smooth.Tick(MenuPlugin.Window.UpdateTo != null);
             if (Smooth.Preparing && !MenuPlugin.Window.IsOpen && LobbyBehaviour.Instance == null && ShipStatus.Instance == null) Smooth.Prepare();
-            else if (Platform.GameLoaded && ShipStatus.Instance == null && (MenuPlugin.Window.IsOpen || LobbyBehaviour.Instance == null)) MenuPlugin.Window.MakeAhead(4f);
+            else if (ShipStatus.Instance == null && (MenuPlugin.Window.IsOpen || LobbyBehaviour.Instance == null)) MenuPlugin.Window.MakeAhead(4f);
             Smooth.FrameEnd();
         }
         catch (Exception ex)
         {
             string error = ex.ToString();
-            if (error == lastError) return;   // log a repeating error once
+            if (error == lastError) return;
             lastError = error;
             Platform.LogError($"Menu: {error}");
         }
     }
 }
 
-// The original Hydra and Malum windows: PC Version in Menu Type. Their keys also open them on an emulator.
 internal static class OldMenus
 {
     internal static bool AnyOpen => HydraShared.IsOpen("Hydra") || HydraShared.IsOpen("Malum");
 
-    // The one that was used last. Their own Switch buttons go to the other.
     internal static void Open() => HydraShared.SetOpen(global::MalumMenu.MenuUI.lastOpenedWasHydra ? "Hydra" : "Malum", true);
 
     internal static void Close()
     {
         HydraShared.SetOpen("Hydra", false);
-        HydraShared.SetOpen("Malum", false);
+        MalumShared.SetOpen("Malum", false);
     }
 
-    // Malum can keep its small windows on the screen, but only the PC Version has the switch for that.
     internal static void CloseSmall() => global::MalumMenu.MalumMenu.menuKeepSubwindowsOpen.Value = false;
 
-    // Their Menu Type button: back to the touch menu, on the page to pick another one.
     internal static void PickType()
     {
         Close();
@@ -165,15 +146,13 @@ internal static class OldMenus
         MenuPlugin.Window.OpenAt(SettingsPages.TypePage);
     }
 
-    // `point` counts down from the top of the screen.
     internal static bool ButtonsCover(Vector2 point) => HydralumAndroid.Hydra.TouchOverlay.Covers(point) || HydralumAndroid.Malum.TouchOverlay.Covers(point);
 
-    // Their size at the resolution the game started with
     private static float hydraSize, malumSize, hydraSet, malumSet, lastFactor = 1f;
 
     internal static void Rescale(float factor)
     {
-        if (global::HydraMenu.ui.MainUI.scale != hydraSet) hydraSize = global::HydraMenu.ui.MainUI.scale / lastFactor;       // changed by hand since
+        if (global::HydraMenu.ui.MainUI.scale != hydraSet) hydraSize = global::HydraMenu.ui.MainUI.scale / lastFactor;
         if (global::MalumMenu.MenuUI.uiScale != malumSet) malumSize = global::MalumMenu.MenuUI.uiScale / lastFactor;
         global::HydraMenu.ui.MainUI.scale = hydraSet = Mathf.Clamp(hydraSize * factor, 0.5f, 2f);
         global::MalumMenu.MenuUI.uiScale = malumSet = Mathf.Clamp(malumSize * factor, 0.5f, 2f);
