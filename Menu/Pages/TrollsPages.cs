@@ -45,6 +45,69 @@ internal static class TrollsPages
             "Nullstorm fires."
         );
 
+        p.Heading("Account Grabba — Linked PC Accounts");
+
+        p.Info(
+            "Resolves Steam and itch.io accounts linked to the player's EOS " +
+            "Product User ID. Steam results include SteamID64 and Steam friend " +
+            "code, followed by public profile information when available."
+        );
+
+        int pcPlayers = 0;
+
+        foreach (PlayerControl player in PlayerTools.All())
+        {
+            if (!PlayerTools.Here(player))
+                continue;
+
+            if (!AccountGrabbaTools.IsPc(player))
+                continue;
+
+            pcPlayers++;
+            PlayerControl it = player;
+
+            Row account = p.Action(
+                PlayerTools.Name(it),
+                "Get Account",
+                () => AccountGrabbaTools.Select(it),
+                AccountGrabbaTools.Summary(it)
+            );
+
+            account.Mark = PlayerTools.ColorOf(it);
+        }
+
+        if (pcPlayers == 0)
+        {
+            p.Info(
+                "No PC players detected. Join a lobby with Steam, Epic, " +
+                "Microsoft Store, macOS, or itch.io players."
+            );
+        }
+
+        p.Action(
+            "Selected Account",
+            "Check Again",
+            AccountGrabbaTools.Refresh,
+            "Retries the EOS linked-account and public Steam profile lookup."
+        );
+
+        p.Action(
+            "Selected Account",
+            "Open Profile",
+            AccountGrabbaTools.OpenSelectedProfile,
+            "Opens the resolved Steam or itch.io profile in your browser."
+        );
+
+        p.Action(
+            "Selected Account",
+            "Copy IDs",
+            AccountGrabbaTools.CopySelectedIds,
+            "Copies the selected player's friend code, PUID, platform ID, " +
+            "SteamID64, and Steam friend code when available."
+        );
+
+        p.Info("").GetText = () => AccountGrabbaTools.SelectedDetails;
+
         p.Heading("Disconnect Player — In Game");
 
         p.Info(
