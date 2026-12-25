@@ -1,3 +1,4 @@
+
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -410,8 +411,7 @@ internal static class AccountGrabbaTools
         );
     }
 
-    // Uses EOS's cached external-account information directly.
-    // This avoids the broken QueryProductUserIdMappings callback path.
+    // Uses EOS cached external-account information directly.
     private static Task<LinkedAccount> ResolveLinkedAccountAsync(
         string productUserId,
         Platforms platform)
@@ -472,10 +472,14 @@ internal static class AccountGrabbaTools
                     AccountIdType = accountType
                 };
 
+            // This EOS binding uses Il2CppSystem.Nullable,
+            // not System.Nullable or C# nullable syntax.
+            Il2CppSystem.Nullable<ExternalAccountInfo> externalAccount;
+
             Result result =
                 connect.CopyProductUserExternalAccountByAccountType(
                     ref options,
-                    out ExternalAccountInfo? externalAccount
+                    out externalAccount
                 );
 
             if (result != Result.Success || !externalAccount.HasValue)
