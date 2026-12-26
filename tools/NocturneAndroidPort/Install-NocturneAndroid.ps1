@@ -119,6 +119,12 @@ try {
         $plugin = $plugin.Replace($line + "`n", '')
     }
     $plugin = [regex]::Replace($plugin, '(?m)^.*AddTracked<(?:Patches\.)?(?:NocturneSpoofDriver|NocturneRadial|NocturneGuiHost)>\(\);\s*\r?\n', '')
+    if (-not $plugin.Contains('AddTracked<NocturneToastHost>();')) {
+        $plugin = $plugin.Replace('AddTracked<NocturnePlugin>();', "AddTracked<NocturnePlugin>();`r`n        AddTracked<NocturneToastHost>();")
+        if (-not $plugin.Contains('AddTracked<NocturneToastHost>();')) {
+            $plugin = [regex]::Replace($plugin, '(?m)^(\s*)(AddTracked<[^>]+>\(\);)', "`$1AddTracked<NocturneToastHost>();`r`n`$1`$2", 1)
+        }
+    }
     Write-Utf8NoBom $pluginPath $plugin
 
     # No music source or Windows Runtime/audio dependency is compiled or extracted on Android.
@@ -192,6 +198,39 @@ internal static class PlayerGfx
         return tex;
     }
 }
+
+internal sealed class NocturneToastHost : MonoBehaviour
+{
+    public NocturneToastHost(System.IntPtr ptr) : base(ptr) { }
+
+    public void OnGUI()
+    {
+        try
+        {
+            if (NocturneGate.Tripped) return;
+            Event ev = Event.current;
+            if (ev == null) return;
+            EventType t = ev.type;
+            if (t != EventType.Repaint && t != EventType.MouseDown && t != EventType.MouseUp && t != EventType.MouseDrag && t != EventType.ScrollWheel && t != EventType.KeyDown)
+                return;
+            NocturneStyle.BeginPass();
+            NocturneToast.Draw();
+            NotifyBell.Draw();
+        }
+        catch { }
+        finally
+        {
+            try
+            {
+                NocturneStyle.Lazy = false;
+                NocturneStyle.ClipH = -1f;
+                NocturneStyle.Flush();
+                NocturneStyle.ResetMouse();
+            }
+            catch { }
+        }
+    }
+}
 '@
 
     $chatPatches = Join-Path $upstreamSrc 'Chat\ChatPatches.cs'
@@ -200,6 +239,14 @@ internal static class PlayerGfx
         $chatText = $chatText.Replace('Ui.Clamp(box.caretPos, 0, cur.Length)', 'cur.Length')
         Write-Utf8NoBom $chatPatches $chatText
     }
+    # Disable Nocturne's lobby-list patches so Hydralum's lobby list renders cleanly
+    # without overlapping text or bleeding onto the REFRESH button.
+    $lobbyPatches = Join-Path $upstreamSrc 'Patches\LobbyBrowserPatches.cs'
+    if (Test-Path $lobbyPatches) {
+        $lobbyText = [IO.File]::ReadAllText($lobbyPatches)
+        $lobbyText = [regex]::Replace($lobbyText, '(?m)^(\s*)\[HarmonyPatch\b', '$1// [HarmonyPatch')
+        Write-Utf8NoBom $lobbyPatches $lobbyText
+        }
     Copy-Item (Join-Path $PackageFiles 'NocturnePages.cs') (Join-Path (Join-Path $RepoRoot 'Menu\Pages') 'NocturnePages.cs') -Force
 
 
