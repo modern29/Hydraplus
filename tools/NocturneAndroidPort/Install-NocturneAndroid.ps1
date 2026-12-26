@@ -249,7 +249,16 @@ internal sealed class NocturneToastHost : MonoBehaviour
         }
     Copy-Item (Join-Path $PackageFiles 'NocturnePages.cs') (Join-Path (Join-Path $RepoRoot 'Menu\Pages') 'NocturnePages.cs') -Force
 
-
+    # Disable Nocturne's chat recoloring patches so the chat panel, bubbles, and input bar
+    # don't glitch half-black / half-white on Android.
+    $chatPatchesFile = Join-Path $upstreamSrc 'Chat\ChatPatches.cs'
+    if (Test-Path $chatPatchesFile) {
+        $cpText = [IO.File]::ReadAllText($chatPatchesFile)
+        foreach ($cls in @('ChatPoolPatch', 'ChatRuntimePatch', 'DarkChatBubblePatch', 'ChatSendStatePatch', 'ChatNotificationColorsPatch')) {
+            $cpText = [regex]::Replace($cpText, "(?m)^(\s*)\[HarmonyPatch([^\r\n]*)\]\s*(\r?\n\s*internal\s+static\s+class\s+$cls\b)", '$1// [HarmonyPatch$2]$3')
+        }
+        Write-Utf8NoBom $chatPatchesFile $cpText
+    }
    
     # Wire the compiled Nocturne plugin into the existing Hydralum menu and Android APK bundle.
     $menuPlugin = Require-Path 'Menu\Plugin.cs'
