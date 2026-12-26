@@ -72,7 +72,11 @@ try {
     }
     $upstreamMenu = Join-Path $upstreamSrc 'Menu'
     if (Test-Path $upstreamMenu) {
-        Get-ChildItem -LiteralPath $upstreamMenu -File -Filter 'NocturneMenu*.cs' | Remove-Item -Force
+        Get-ChildItem -LiteralPath $upstreamMenu -File -Filter '*.cs' | Where-Object {
+            $_.Name -like 'NocturneMenu*.cs' -or
+            $_.Name -in @('CameraAccess.cs', 'SpiritPhotoCard.cs') -or
+            ([IO.File]::ReadAllText($_.FullName) -match 'partial\s+class\s+NocturneMenu\b')
+            } | Remove-Item -Force
     }
     $desktopProject = Join-Path $upstreamSrc 'Nocturne.csproj'
     if (Test-Path $desktopProject) { Remove-Item -LiteralPath $desktopProject -Force }
