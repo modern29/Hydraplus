@@ -153,6 +153,49 @@ Modified for the Hydraplus Android build on 2026-12-25. The desktop menu, deskto
     New-Item -ItemType Directory -Force $mobile | Out-Null
     Copy-Item (Join-Path $PackageFiles 'NocturneMobileBridge.cs') (Join-Path $mobile 'NocturneMobileBridge.cs') -Force
     Copy-Item (Join-Path $PackageFiles 'NocturneMenu.MobileStub.cs') (Join-Path $mobile 'NocturneMenu.MobileStub.cs') -Force
+    Write-Utf8NoBom (Join-Path $mobile 'NocturnePalette.cs') @'
+using UnityEngine;
+
+namespace Nocturne;
+
+internal sealed class NocturnePalette
+{
+    internal NocturnePalette(string id, string name, Color window, Color panel, Color accent, Color accentSoft,
+        Color button, Color buttonHover, Color text, Color muted, Color accent2)
+    {
+        Id = id;
+        Name = name;
+        Window = window;
+        Panel = panel;
+        Accent = accent;
+        Accent2 = accent2;
+        AccentSoft = accentSoft;
+        Button = button;
+        ButtonHover = buttonHover;
+        Text = text;
+        Muted = muted;
+    }
+
+    internal string Id { get; }
+    internal string Name { get; }
+    internal Color Window { get; }
+    internal Color Panel { get; }
+    internal Color Accent { get; }
+    internal Color Accent2 { get; }
+    internal Color AccentSoft { get; }
+    internal Color Button { get; }
+    internal Color ButtonHover { get; }
+    internal Color Text { get; }
+    internal Color Muted { get; }
+}
+'@
+
+    $chatPatches = Join-Path $upstreamSrc 'Chat\ChatPatches.cs'
+    if (Test-Path $chatPatches) {
+        $chatText = [IO.File]::ReadAllText($chatPatches)
+        $chatText = $chatText.Replace('Ui.Clamp(box.caretPos, 0, cur.Length)', 'cur.Length')
+        Write-Utf8NoBom $chatPatches $chatText
+    }
     Copy-Item (Join-Path $PackageFiles 'NocturnePages.cs') (Join-Path (Join-Path $RepoRoot 'Menu\Pages') 'NocturnePages.cs') -Force
 
     # Wire the compiled Nocturne plugin into the existing Hydralum menu and Android APK bundle.
