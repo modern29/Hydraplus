@@ -157,6 +157,19 @@ Modified for the Hydraplus Android build on 2026-12-25. The desktop menu, deskto
     New-Item -ItemType Directory -Force $mobile | Out-Null
     Copy-Item (Join-Path $PackageFiles 'NocturneMobileBridge.cs') (Join-Path $mobile 'NocturneMobileBridge.cs') -Force
     Copy-Item (Join-Path $PackageFiles 'NocturneMenu.MobileStub.cs') (Join-Path $mobile 'NocturneMenu.MobileStub.cs') -Force
+    Write-Utf8NoBom (Join-Path $mobile 'NocturneMenu.MobileStub.cs') @'
+// Minimal shared input state for Nocturne runtime components.
+// The original NocturneMenu partial classes and their UI are not compiled in the Android port.
+namespace Nocturne;
+
+internal static class NocturneMenu
+{
+    internal static bool Opened { get; set; }
+    internal static bool Typing { get; set; }
+    internal static bool Rebinding { get; set; }
+    internal static bool ToggleRequest { get; set; }
+}
+'@
     Write-Utf8NoBom (Join-Path $mobile 'NocturnePalette.cs') @'
 using UnityEngine;
 
