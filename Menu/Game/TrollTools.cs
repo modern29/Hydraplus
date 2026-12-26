@@ -361,7 +361,7 @@ internal static class TrollTools
             if (player.OwnerId == client.ClientId)
                 continue;
 
-            if (player.AmHost)
+            if (PlayerTools.IsHost(player))
                 host = player;
 
             targets.Add(player);
@@ -539,7 +539,7 @@ internal static class TrollTools
         // the envelope onto a different object.
         int gameId = net.GameId;
         int senderId = net.ClientId;
-        int recipientId = target.ClientId;
+        int recipientId = target.OwnerId;
         uint netId = target.NetId;
 
         for (int burst = 0; burst < bursts; burst++)
