@@ -78,6 +78,17 @@ try {
             ([IO.File]::ReadAllText($_.FullName) -match 'partial\s+class\s+NocturneMenu\b')
             } | Remove-Item -Force
     }
+    foreach ($relativeFile in @(
+        'Menu\NocturneStyle.cs',
+        'Menu\NocturneGuiHost.cs',
+        'Menu\Skin.cs',
+        'Menu\NocturneRadial.cs',
+        'Theme\NocturneMainArt.cs',
+        'Account\SpoofPatches.cs'
+    )) {
+        $removeFile = Join-Path $upstreamSrc $relativeFile
+        if (Test-Path $removeFile) { Remove-Item -LiteralPath $removeFile -Force }
+    }
     $desktopProject = Join-Path $upstreamSrc 'Nocturne.csproj'
     if (Test-Path $desktopProject) { Remove-Item -LiteralPath $desktopProject -Force }
 
