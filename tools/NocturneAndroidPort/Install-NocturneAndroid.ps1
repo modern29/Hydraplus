@@ -158,6 +158,8 @@ namespace Nocturne;
 
 internal static class NocturneMenuBg
 {
+    internal static bool Active => false;
+
     internal static bool Tone(out Color tone)
     {
         tone = Color.black;
@@ -177,6 +179,17 @@ internal static class PlayerGfx
         while (h < 0f) h += 1f;
         while (h > 1f) h -= 1f;
         return Color.HSVToRGB(h, s, v);
+    }
+
+    internal static Color32 Px(int r, int g, int b, int a) =>
+        new Color32((byte)r, (byte)g, (byte)b, (byte)a);
+
+    internal static Texture2D Upload(int w, int h, Color32[] px)
+    {
+        var tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+        tex.SetPixels32(px);
+        tex.Apply();
+        return tex;
     }
 }
 '@
