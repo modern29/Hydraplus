@@ -202,18 +202,6 @@ internal static class PlayerGfx
     }
     Copy-Item (Join-Path $PackageFiles 'NocturnePages.cs') (Join-Path (Join-Path $RepoRoot 'Menu\Pages') 'NocturnePages.cs') -Force
 
-    # Disable Nocturne's dark-screen, main-menu, and lobby-list Harmony patches so the normal
-    # Among Us screen and Hydralum's lobby list remain unchanged.
-    $themeDir = Join-Path $upstreamSrc 'Theme'
-    if (Test-Path $themeDir) {
-        Get-ChildItem -LiteralPath $themeDir -File -Filter '*.cs' | ForEach-Object {
-            $themeText = [IO.File]::ReadAllText($_.FullName)
-            $patched = [regex]::Replace($themeText, '(?m)^(\s*)\[HarmonyPatch\b', '$1// [HarmonyPatch')
-            if ($patched -ne $themeText) {
-                Write-Utf8NoBom $_.FullName $patched
-            }
-        }
-    }
 
    
     # Wire the compiled Nocturne plugin into the existing Hydralum menu and Android APK bundle.
