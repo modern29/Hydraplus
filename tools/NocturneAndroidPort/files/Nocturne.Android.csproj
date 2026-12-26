@@ -1,1 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Built against Hydraplus' Android interop and BepInEx references from Directory.Build.props. -->
+  <PropertyGroup>
+    <IsHydralumPlugin>true</IsHydralumPlugin>
+    <HydralumSharedLayer>false</HydralumSharedLayer>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>NocturneAndroid</AssemblyName>
+    <RootNamespace>Nocturne</RootNamespace>
+    <Version>1.4.2</Version>
+    <LangVersion>preview</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <DebugType>embedded</DebugType>
+    <NoWarn>$(NoWarn);SYSLIB0012</NoWarn>
+  </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Full Nocturne feature/runtime source. Its desktop menu, desktop music and WinRT sources are not compiled. -->
+    <Compile Include="Upstream\src\**\*.cs"
+             Exclude="Upstream\src\Music\**\*.cs;Upstream\src\WinRT\**\*.cs;Upstream\src\Menu\NocturneMenu*.cs;Upstream\src\obj\**\*.cs;Upstream\src\bin\**\*.cs" />
+    <Compile Include="Mobile\NocturneMobileBridge.cs" />
+    <Compile Include="Mobile\NocturneMenu.MobileStub.cs" />
+
+    <!-- Map/layout data used by Nocturne's non-menu runtime features. Nocturne's menu artwork is not included. -->
+    <EmbeddedResource Include="Upstream\src\grid\*.json">
+      <LogicalName>Nocturne.grid.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Upstream\src\resources\*.png">
+      <LogicalName>Nocturne.textures.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <Target Name="NocturneCopyOut" AfterTargets="Build">
+    <MakeDir Directories="$(AndroidOutDir)" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(AndroidOutDir)" />
+  </Target>
+</Project>
