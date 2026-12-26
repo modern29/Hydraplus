@@ -79,11 +79,9 @@ try {
             } | Remove-Item -Force
     }
     foreach ($relativeFile in @(
-        'Menu\NocturneStyle.cs',
         'Menu\NocturneGuiHost.cs',
         'Menu\Skin.cs',
         'Menu\NocturneRadial.cs',
-        'Theme\NocturneMainArt.cs',
         'Account\SpoofPatches.cs'
     )) {
         $removeFile = Join-Path $upstreamSrc $relativeFile
@@ -158,35 +156,28 @@ using UnityEngine;
 
 namespace Nocturne;
 
-internal sealed class NocturnePalette
+internal static class NocturneMenuBg
 {
-    internal NocturnePalette(string id, string name, Color window, Color panel, Color accent, Color accentSoft,
-        Color button, Color buttonHover, Color text, Color muted, Color accent2)
+    internal static bool Tone(out Color tone)
     {
-        Id = id;
-        Name = name;
-        Window = window;
-        Panel = panel;
-        Accent = accent;
-        Accent2 = accent2;
-        AccentSoft = accentSoft;
-        Button = button;
-        ButtonHover = buttonHover;
-        Text = text;
-        Muted = muted;
+        tone = Color.black;
+        return false;
+    }
+}
+
+internal static class PlayerGfx
+{
+    internal static void Hsv(Color c, out float h, out float s, out float v)
+    {
+        Color.RGBToHSV(c, out h, out s, out v);
     }
 
-    internal string Id { get; }
-    internal string Name { get; }
-    internal Color Window { get; }
-    internal Color Panel { get; }
-    internal Color Accent { get; }
-    internal Color Accent2 { get; }
-    internal Color AccentSoft { get; }
-    internal Color Button { get; }
-    internal Color ButtonHover { get; }
-    internal Color Text { get; }
-    internal Color Muted { get; }
+    internal static Color FromHsv(float h, float s, float v)
+    {
+        while (h < 0f) h += 1f;
+        while (h > 1f) h -= 1f;
+        return Color.HSVToRGB(h, s, v);
+    }
 }
 '@
 
