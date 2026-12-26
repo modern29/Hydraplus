@@ -202,6 +202,77 @@ internal static class PlayerGfx
     }
     Copy-Item (Join-Path $PackageFiles 'NocturnePages.cs') (Join-Path (Join-Path $RepoRoot 'Menu\Pages') 'NocturnePages.cs') -Force
 
+    # Disable Nocturne's dark-screen, main-menu, and lobby-list Harmony patches so the normal
+    # Among Us screen and Hydralum's lobby list remain unchanged.
+    $themeDir = Join-Path $upstreamSrc 'Theme'
+    if (Test-Path $themeDir) {
+        Get-ChildItem -LiteralPath $themeDir -File -Filter '*.cs' | ForEach-Object {
+            $themeText = [IO.File]::ReadAllText($_.FullName)
+            $patched = [regex]::Replace($themeText, '(?m)^(\s*)\[HarmonyPatch\b', '$1// [HarmonyPatch')
+            if ($patched -ne $themeText) {
+                Write-Utf8NoBom $_.FullName $patched
+            }
+        }
+    }
+
+    # Add a 10-second Auto Lobby Refresh toggle on the Nocturne Lobby page.
+    $bridgeFile = Join-Path $mobile 'NocturneMobileBridge.cs'
+    if (Test-Path $bridgeFile) {
+        $bridgeText = [IO.File]::ReadAllText($bridgeFile)
+        if (-not $bridgeText.Contains('AutoLobbyRefresh')) {
+            $oldHook = '        if (!opened) NocturneMenu.ToggleRequest = false;'
+            $newHook = @'
+        if (!opened) NocturneMenu.ToggleRequest = false;
+        TickAutoLobbyRefresh();
+    }
+
+    public static bool AutoLobbyRefresh { get; set; }
+    private static float _nextLobbyRefresh;
+
+    private static void TickAutoLobbyRefresh()
+    {
+        if (!AutoLobbyRefresh || UnityEngine.Time.unscaledTime < _nextLobbyRefresh)
+            return;
+        var mgr = UnityEngine.Object.FindObjectOfType<FindAGameManager>();
+        if (mgr == null || !mgr.isActiveAndEnabled)
+            return;
+        _nextLobbyRefresh = UnityEngine.Time.unscaledTime + 10f;
+        MethodInfo refresh = mgr.GetType().GetMethod("RefreshList", InstanceProperties);
+        if (refresh != null && refresh.GetParameters().Length == 0)
+            refresh.Invoke(mgr, null);
+    }
+
+    private static void _UnusedPlaceholder()
+    {
+'@
+            if ($bridgeText.Contains($oldHook)) {
+                $bridgeText = $bridgeText.Replace($oldHook, $newHook)
+                Write-Utf8NoBom $bridgeFile $bridgeText
+            }
+        }
+    }
+
+    $pagesFile = Join-Path (Join-Path $RepoRoot 'Menu\Pages') 'NocturnePages.cs'
+    if (Test-Path $pagesFile) {
+        $pagesText = [IO.File]::ReadAllText($pagesFile)
+        if (-not $pagesText.Contains('Auto Lobby Refresh')) {
+            $oldBuild = '        IReadOnlyList<NocturneMobileSetting> settings = NocturneMobileBridge.GetSettings(group);'
+            $newBuild = @'
+        if (string.Equals(group, "Lobby", StringComparison.OrdinalIgnoreCase))
+        {
+            p.Switch("Auto Lobby Refresh (10s)",
+                () => NocturneMobileBridge.AutoLobbyRefresh,
+                v => NocturneMobileBridge.AutoLobbyRefresh = v,
+                "Refreshes the lobby list every 10 seconds while on the Find Game screen.");
+        }
+        IReadOnlyList<NocturneMobileSetting> settings = NocturneMobileBridge.GetSettings(group);
+'@
+            if ($pagesText.Contains($oldBuild)) {
+                $pagesText = $pagesText.Replace($oldBuild, $newBuild)
+                Write-Utf8NoBom $pagesFile $pagesText
+            }
+        }
+    }
     # Wire the compiled Nocturne plugin into the existing Hydralum menu and Android APK bundle.
     $menuPlugin = Require-Path 'Menu\Plugin.cs'
     Replace-Once $menuPlugin 'using UnityEngine;' "using UnityEngine;`r`nusing Nocturne;" 'Nocturne bridge namespace'
