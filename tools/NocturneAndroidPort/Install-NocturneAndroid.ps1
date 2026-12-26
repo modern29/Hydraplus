@@ -80,7 +80,6 @@ try {
     }
     foreach ($relativeFile in @(
         'Menu\NocturneGuiHost.cs',
-        'Menu\Skin.cs',
         'Menu\NocturneRadial.cs',
         'Account\SpoofPatches.cs'
     )) {
@@ -119,6 +118,7 @@ try {
         $plugin = $plugin.Replace($line + "`r`n", '')
         $plugin = $plugin.Replace($line + "`n", '')
     }
+    $plugin = [regex]::Replace($plugin, '(?m)^.*AddTracked<(?:Patches\.)?(?:NocturneSpoofDriver|NocturneRadial|NocturneGuiHost)>\(\);\s*\r?\n', '')
     Write-Utf8NoBom $pluginPath $plugin
 
     # No music source or Windows Runtime/audio dependency is compiled or extracted on Android.
