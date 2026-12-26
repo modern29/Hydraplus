@@ -61,6 +61,10 @@ jobs:
       working-directory: ${{ env.ANDROID_REPO }}
       shell: pwsh
       run: ./tools/get-build-files.ps1
+    - name: Install Nocturne Android port
+      shell: pwsh
+      run: |
+        ./tools/NocturneAndroidPort/Install-NocturneAndroid.ps1 -RepoRoot "$env:GITHUB_WORKSPACE"
 
     - name: Build the Menus
       working-directory: ${{ env.ANDROID_REPO }}
