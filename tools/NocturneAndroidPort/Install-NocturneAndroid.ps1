@@ -225,14 +225,11 @@ internal sealed class NocturneToastHost : MonoBehaviour
         EventType t = ev.type;
         if (t != EventType.Repaint && t != EventType.MouseDown && t != EventType.MouseUp && t != EventType.MouseDrag && t != EventType.ScrollWheel && t != EventType.KeyDown)
             return;
-        GUI.depth = -1000;
-        GUI.matrix = Matrix4x4.identity;
         
         NocturneStyle.BeginPass();
         Matrix4x4 m = GUI.matrix;
         Color c = NocturneStyle.Tint;
-
-        try { if (t == EventType.Repaint) NocturneToast.Draw(); }
+        try { NocturneToast.Draw(); }
         catch (System.Exception e)
         {
             if (!_toastErr) { _toastErr = true; NocturnePlugin.Logger?.LogWarning("[Toast] " + e); }
@@ -281,23 +278,21 @@ internal sealed class NocturneToastHost : MonoBehaviour
         }
     Copy-Item (Join-Path $PackageFiles 'NocturnePages.cs') (Join-Path (Join-Path $RepoRoot 'Menu\Pages') 'NocturnePages.cs') -Force
 
-    # Disable all Nocturne chat Harmony patches so Hydralum/vanilla chat renders cleanly
-    # (player names visible, proper icon size, no stretched/overlapping bubbles).
+   # Disable Nocturne's chat recoloring patches so the chat panel, bubbles, and input bar
+   # don't glitch half-black / half-white on Android.
     $chatPatchesFile = Join-Path $upstreamSrc 'Chat\ChatPatches.cs'
     if (Test-Path $chatPatchesFile) {
         $cpText = [IO.File]::ReadAllText($chatPatchesFile)
-        $cpText = [regex]::Replace($cpText, '(?m)^(\s*)\[HarmonyPatch\b', '$1// [HarmonyPatch')
+        foreach ($cls in @(
+            'ChatPoolPatch', 'ChatRuntimePatch', 'DarkChatBubblePatch',
+            'ChatSendStatePatch', 'ChatNotificationColorsPatch',
+            'ChatAlignPatch', 'ChatOpenAnimationPatch', 'ChatBubbleAnimationPatch',
+            'NocturneChatTimestampPatch', 'ChatFontPatch', 'ChatBubbleSenderInfoPatch'
+        )) {
+            $cpText = [regex]::Replace($cpText, "(?m)^(\s*)\[HarmonyPatch([^\r\n]*)\]\s*(\r?\n\s*internal\s+static\s+class\s+$cls\b)", '$1// [HarmonyPatch$2]$3')
+        }
         Write-Utf8NoBom $chatPatchesFile $cpText
     }
-    # Keep Nocturne toasts anchored in the bottom-right and prevent frame hitches from
-    # instantly expiring toast cards on Android.
-    $toastFile = Join-Path $upstreamSrc 'Menu\NocturneToast.cs'
-    if (Test-Path $toastFile) {
-        $toastText = [IO.File]::ReadAllText($toastFile)
-        $toastText = $toastText.Replace('float dt = NocturneStyle.Dt;', 'float dt = MathF.Min(MathF.Max(NocturneStyle.Dt, 0.001f), 0.05f);')
-        $toastText = $toastText.Replace('float want = ShipStatus.Instance != null ? 392f : 92f;', 'float want = 92f;')
-        Write-Utf8NoBom $toastFile $toastText
-        }
         
     # Wire the compiled Nocturne plugin into the existing Hydralum menu and Android APK bundle.
     $menuPlugin = Require-Path 'Menu\Plugin.cs'
