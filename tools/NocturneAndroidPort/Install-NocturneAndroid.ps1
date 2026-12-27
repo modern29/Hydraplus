@@ -215,32 +215,49 @@ internal static class PlayerGfx
 internal sealed class NocturneToastHost : MonoBehaviour
 {
     public NocturneToastHost(System.IntPtr ptr) : base(ptr) { }
-
+    private static bool _toastErr, _bellErr;
+    
     public void OnGUI()
     {
-        try
+        if (NocturneGate.Tripped) return;
+        Event ev = Event.current;
+        if (ev == null) return;
+        EventType t = ev.type;
+        if (t != EventType.Repaint && t != EventType.MouseDown && t != EventType.MouseUp && t != EventType.MouseDrag && t != EventType.ScrollWheel && t != EventType.KeyDown)
+            return;
+
+        NocturneStyle.BeginPass();
+        Matrix4x4 m = GUI.matrix;
+        Color c = NocturneStyle.Tint;
+
+        try { NocturneToast.Draw(); }
+        catch (System.Exception e)
         {
-            if (NocturneGate.Tripped) return;
-            Event ev = Event.current;
-            if (ev == null) return;
-            EventType t = ev.type;
-            if (t != EventType.Repaint && t != EventType.MouseDown && t != EventType.MouseUp && t != EventType.MouseDrag && t != EventType.ScrollWheel && t != EventType.KeyDown)
-                return;
-            NocturneStyle.BeginPass();
-            NocturneToast.Draw();
-            NotifyBell.Draw();
+            if (!_toastErr) { _toastErr = true; NocturnePlugin.Logger?.LogWarning("[Toast] " + e); }
         }
-        catch { }
         finally
         {
-            try
-            {
-                NocturneStyle.Lazy = false;
-                NocturneStyle.ClipH = -1f;
-                NocturneStyle.Flush();
-                NocturneStyle.ResetMouse();
-            }
-            catch { }
+            GUI.matrix = m;
+            NocturneStyle.Lazy = false;
+            NocturneStyle.ClipH = -1f;
+            NocturneStyle.Flush();
+            NocturneStyle.Restore(c);
+            NocturneStyle.ResetMouse();
+        }
+
+        try { NotifyBell.Draw(); }
+        catch (System.Exception e)
+        {
+            if (!_bellErr) { _bellErr = true; NocturnePlugin.Logger?.LogWarning("[Bell] " + e); }
+        }
+        finally
+        {
+            GUI.matrix = m;
+            NocturneStyle.Lazy = false;
+            NocturneStyle.ClipH = -1f;
+            NocturneStyle.Flush();
+            NocturneStyle.Restore(c);
+            NocturneStyle.ResetMouse();
         }
     }
 }
@@ -267,7 +284,12 @@ internal sealed class NocturneToastHost : MonoBehaviour
     $chatPatchesFile = Join-Path $upstreamSrc 'Chat\ChatPatches.cs'
     if (Test-Path $chatPatchesFile) {
         $cpText = [IO.File]::ReadAllText($chatPatchesFile)
-        foreach ($cls in @('ChatPoolPatch', 'ChatRuntimePatch', 'DarkChatBubblePatch', 'ChatSendStatePatch', 'ChatNotificationColorsPatch')) {
+        foreach ($cls in @(
+            'ChatPoolPatch', 'ChatRuntimePatch', 'DarkChatBubblePatch',
+            'ChatSendStatePatch', 'ChatNotificationColorsPatch',
+            'ChatAlignPatch', 'ChatOpenAnimationPatch', 'ChatBubbleAnimationPatch',
+            'NocturneChatTimestampPatch', 'ChatFontPatch', 'ChatBubbleSenderInfoPatch'
+        )) {
             $cpText = [regex]::Replace($cpText, "(?m)^(\s*)\[HarmonyPatch([^\r\n]*)\]\s*(\r?\n\s*internal\s+static\s+class\s+$cls\b)", '$1// [HarmonyPatch$2]$3')
         }
         Write-Utf8NoBom $chatPatchesFile $cpText
