@@ -229,7 +229,7 @@ internal sealed class NocturneToastHost : MonoBehaviour
         NocturneStyle.BeginPass();
         Matrix4x4 m = GUI.matrix;
         Color c = NocturneStyle.Tint;
-        try { NocturneToast.Draw(); }
+        if (t == EventType.Repaint) { try { NocturneToast.Draw(); }
         catch (System.Exception e)
         {
             if (!_toastErr) { _toastErr = true; NocturnePlugin.Logger?.LogWarning("[Toast] " + e); }
@@ -242,7 +242,7 @@ internal sealed class NocturneToastHost : MonoBehaviour
             NocturneStyle.Flush();
             NocturneStyle.Restore(c);
             NocturneStyle.ResetMouse();
-        }
+        } }
 
         try { NotifyBell.Draw(); }
         catch (System.Exception e)
@@ -293,7 +293,14 @@ internal sealed class NocturneToastHost : MonoBehaviour
         }
         Write-Utf8NoBom $chatPatchesFile $cpText
     }
-        
+            # Clamp toast dt so cards stay visible for their full duration instead of expiring in <0.1s.
+$toastFile = Join-Path $upstreamSrc 'Menu\NocturneToast.cs'
+if (Test-Path $toastFile) {
+    $toastText = [IO.File]::ReadAllText($toastFile)
+    $toastText = $toastText.Replace('float dt = NocturneStyle.Dt;', 'float dt = MathF.Min(MathF.Max(NocturneStyle.Dt, 0.001f), 0.05f);')
+        Write-Utf8NoBom $toastFile $toastText
+      }
+      
     # Wire the compiled Nocturne plugin into the existing Hydralum menu and Android APK bundle.
     $menuPlugin = Require-Path 'Menu\Plugin.cs'
     Replace-Once $menuPlugin 'using UnityEngine;' "using UnityEngine;`r`nusing Nocturne;" 'Nocturne bridge namespace'
