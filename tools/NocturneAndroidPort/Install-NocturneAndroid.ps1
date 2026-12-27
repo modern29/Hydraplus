@@ -367,7 +367,7 @@ internal sealed class NocturneToastHost : MonoBehaviour
             'ChatAlignPatch', 'ChatOpenAnimationPatch', 'ChatBubbleAnimationPatch',
             'NocturneChatTimestampPatch', 'ChatFontPatch', 'ChatBubbleSenderInfoPatch'
         )) {
-            $cpText = [regex]::Replace($cpText, "(?m)^(\s*)\[HarmonyPatch([^\r\n]*)\]\s*(\r?\n(?:\s*\[[^\r\n]*\]\s*\r?\n)*\s*internal\s+static\s+class\s+$cls\b)", '$1// [HarmonyPatch$2]$3')
+            $cpText = [regex]::Replace($cpText, "(?m)^(\s*)\[HarmonyPatch([^\r\n]*)\]\s*(\r?\n\s*internal\s+static\s+class\s+$cls\b)", '$1// [HarmonyPatch$2]$3')
         }
         Write-Utf8NoBom $chatPatchesFile $cpText
     }
