@@ -215,48 +215,126 @@ internal static class PlayerGfx
 internal sealed class NocturneToastHost : MonoBehaviour
 {
     public NocturneToastHost(System.IntPtr ptr) : base(ptr) { }
-    private static bool _toastErr, _bellErr;
-    
+
+    private sealed class SimpleToast
+    {
+        public string Title;
+        public string Detail;
+        public float ExpireAt;
+    }
+
+    private static readonly System.Collections.Generic.List<SimpleToast> Items =
+        new System.Collections.Generic.List<SimpleToast>(8);
+    private static GUIStyle _boxStyle;
+    private static GUIStyle _titleStyle;
+    private static GUIStyle _bodyStyle;
+    private static Texture2D _bgTex;
+    private static bool _bellErr;
+
+    internal static void Show(string title, string detail)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(title) && string.IsNullOrEmpty(detail)) return;
+            Items.Add(new SimpleToast
+            {
+                Title = title ?? string.Empty,
+                Detail = detail ?? string.Empty,
+                ExpireAt = Time.unscaledTime + 5f
+            });
+            while (Items.Count > 5)
+                Items.RemoveAt(0);
+        }
+        catch { }
+    }
+
     public void OnGUI()
     {
         if (NocturneGate.Tripped) return;
         Event ev = Event.current;
         if (ev == null) return;
         EventType t = ev.type;
-        if (t != EventType.Repaint && t != EventType.MouseDown && t != EventType.MouseUp && t != EventType.MouseDrag && t != EventType.ScrollWheel && t != EventType.KeyDown)
-            return;
-        
-        NocturneStyle.BeginPass();
-        Matrix4x4 m = GUI.matrix;
-        Color c = NocturneStyle.Tint;
-        if (t == EventType.Repaint) { try { NocturneToast.Draw(); }
-        catch (System.Exception e)
-        {
-            if (!_toastErr) { _toastErr = true; NocturnePlugin.Logger?.LogWarning("[Toast] " + e); }
-        }
-        finally
-        {
-            GUI.matrix = m;
-            NocturneStyle.Lazy = false;
-            NocturneStyle.ClipH = -1f;
-            NocturneStyle.Flush();
-            NocturneStyle.Restore(c);
-            NocturneStyle.ResetMouse();
-        } }
 
-        try { NotifyBell.Draw(); }
-        catch (System.Exception e)
+        if (t == EventType.Repaint)
         {
-            if (!_bellErr) { _bellErr = true; NocturnePlugin.Logger?.LogWarning("[Bell] " + e); }
+            try
+            {
+                float now = Time.unscaledTime;
+                for (int i = Items.Count - 1; i >= 0; i--)
+                    if (Items[i].ExpireAt <= now) Items.RemoveAt(i);
+
+                if (Items.Count > 0)
+                {
+                    if (_bgTex == null)
+                    {
+                        _bgTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                        _bgTex.SetPixel(0, 0, new Color(0.07f, 0.07f, 0.09f, 0.92f));
+                        _bgTex.Apply();
+                    }
+                    int fs = Mathf.Clamp(Screen.height / 46, 13, 28);
+                    if (_boxStyle == null)
+                    {
+                        _boxStyle = new GUIStyle();
+                        _boxStyle.normal.background = _bgTex;
+                    }
+                    if (_titleStyle == null)
+                    {
+                        _titleStyle = new GUIStyle(GUI.skin.label);
+                        _titleStyle.fontStyle = FontStyle.Bold;
+                        _titleStyle.wordWrap = false;
+                        _titleStyle.normal.textColor = Color.white;
+                    }
+                    if (_bodyStyle == null)
+                    {
+                        _bodyStyle = new GUIStyle(GUI.skin.label);
+                        _bodyStyle.wordWrap = true;
+                        _bodyStyle.normal.textColor = new Color(0.85f, 0.85f, 0.88f, 1f);
+                    }
+                    _titleStyle.fontSize = fs;
+                    _bodyStyle.fontSize = Mathf.Max(11, fs - 2);
+
+                    float w = Mathf.Min(Screen.width * 0.36f, 440f);
+                    float pad = Mathf.Max(8f, fs * 0.6f);
+                    float gap = Mathf.Max(6f, fs * 0.4f);
+                    float x = Screen.width - w - 18f;
+                    float yBottom = Screen.height - 22f;
+
+                    for (int i = Items.Count - 1; i >= 0; i--)
+                    {
+                        SimpleToast item = Items[i];
+                        bool hasDetail = !string.IsNullOrEmpty(item.Detail);
+                        float h = hasDetail ? (fs * 2.9f + pad * 2f) : (fs * 1.4f + pad * 2f);
+                        float y = yBottom - h;
+                        GUI.Box(new Rect(x, y, w, h), GUIContent.none, _boxStyle);
+                        GUI.Label(new Rect(x + pad, y + pad * 0.8f, w - pad * 2f, fs * 1.4f), item.Title, _titleStyle);
+                        if (hasDetail)
+                            GUI.Label(new Rect(x + pad, y + pad * 0.8f + fs * 1.35f, w - pad * 2f, fs * 1.8f), item.Detail, _bodyStyle);
+                        yBottom = y - gap;
+                    }
+                }
+            }
+            catch { }
         }
-        finally
+
+        if (t == EventType.Repaint || t == EventType.MouseDown || t == EventType.MouseUp || t == EventType.MouseDrag || t == EventType.ScrollWheel || t == EventType.KeyDown)
         {
-            GUI.matrix = m;
-            NocturneStyle.Lazy = false;
-            NocturneStyle.ClipH = -1f;
-            NocturneStyle.Flush();
-            NocturneStyle.Restore(c);
-            NocturneStyle.ResetMouse();
+            NocturneStyle.BeginPass();
+            Matrix4x4 m = GUI.matrix;
+            Color c = NocturneStyle.Tint;
+            try { NotifyBell.Draw(); }
+            catch (System.Exception e)
+            {
+                if (!_bellErr) { _bellErr = true; NocturnePlugin.Logger?.LogWarning("[Bell] " + e); }
+            }
+            finally
+            {
+                GUI.matrix = m;
+                NocturneStyle.Lazy = false;
+                NocturneStyle.ClipH = -1f;
+                NocturneStyle.Flush();
+                NocturneStyle.Restore(c);
+                NocturneStyle.ResetMouse();
+            }
         }
     }
 }
@@ -294,12 +372,14 @@ internal sealed class NocturneToastHost : MonoBehaviour
         Write-Utf8NoBom $chatPatchesFile $cpText
     }
             # Clamp toast dt so cards stay visible for their full duration instead of expiring in <0.1s.
-$toastFile = Join-Path $upstreamSrc 'Menu\NocturneToast.cs'
-if (Test-Path $toastFile) {
-    $toastText = [IO.File]::ReadAllText($toastFile)
-    $toastText = $toastText.Replace('float dt = NocturneStyle.Dt;', 'float dt = MathF.Min(MathF.Max(NocturneStyle.Dt, 0.001f), 0.05f);')
+    $toastFile = Join-Path $upstreamSrc 'Menu\NocturneToast.cs'
+    if (Test-Path $toastFile) {
+        $toastText = [IO.File]::ReadAllText($toastFile)
+        if (-not $toastText.Contains('NocturneToastHost.Show(')) {
+            $toastText = $toastText.Replace('NotifyLog.Add(t, d, kind);', "NotifyLog.Add(t, d, kind);`r`n        NocturneToastHost.Show(t, d);")
+        }
         Write-Utf8NoBom $toastFile $toastText
-      }
+    }
       
     # Wire the compiled Nocturne plugin into the existing Hydralum menu and Android APK bundle.
     $menuPlugin = Require-Path 'Menu\Plugin.cs'
